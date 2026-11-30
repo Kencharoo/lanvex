@@ -7,8 +7,10 @@ config) will come from integration adapters later and will be shown separately, 
 import asyncio
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, status
+from pydantic import Field, field_validator
 
+from lanvex.core.errors import ValidationFailed
 from lanvex.deps import AdminUser, Audit, CurrentUser, NetBox
 from lanvex.ipam.ip_addresses import to_ip
 from lanvex.ipam.router import WriteResult
@@ -75,6 +77,40 @@ class InterfaceVlans(ApiModel):
 
 class InterfaceWrite(WriteResult):
     interface: Interface
+
+
+DeviceStatus = Literal["planned", "staged", "active", "offline", "failed", "inventory", "decommissioning"]
+
+
+class DeviceCreate(ApiModel):
+    """A device in the documentation. Its interfaces come from its device type's templates; a server's
+    can be recorded from the server later."""
+
+    name: str = Field(min_length=1, max_length=64)
+    role_id: int
+    device_type_id: int
+    site_id: int
+    location_id: int | None = None
+    status: DeviceStatus = "active"
+    tenant_id: int | None = None
+    platform_id: int | None = None
+    serial: str = Field(default="", max_length=50)
+    asset_tag: str | None = Field(default=None, max_length=50)
+    description: str = Field(default="", max_length=200)
+
+    @field_validator("name", "serial", "description")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("asset_tag")
+    @classmethod
+    def _tag(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
+
+
+class DeviceWrite(WriteResult):
+    device: Device
 
 
 def _vlanref(v: dict[str, Any] | None) -> VlanRef | None:
@@ -162,6 +198,35 @@ async def list_devices(
         offset=offset,
     )
     return Page(count=page.count, limit=limit, offset=offset, results=[to_device(r) for r in page.results])
+
+
+@router.post("/devices", response_model=DeviceWrite, status_code=status.HTTP_201_CREATED)
+async def create_device(body: DeviceCreate, nb: NetBox, _: AdminUser, audit: Audit) -> DeviceWrite:
+    """Add a device to the documentation. Nothing is configured anywhere."""
+    if not body.name:
+        raise ValidationFailed("Give the device a name.", fields={"name": ["Required."]})
+    if await nb.count("dcim/devices/", {"name": body.name, "site_id": body.site_id}):
+        message = f"This site already has a device named {body.name}."
+        raise ValidationFailed(message, fields={"name": [message]})
+    async with audit.track("device.create", "dcim.device", target_repr=body.name) as t:
+        raw = await nb.post(
+            "dcim/devices/",
+            {
+                "name": body.name,
+                "role": body.role_id,
+                "device_type": body.device_type_id,
+                "site": body.site_id,
+                "location": body.location_id,
+                "status": body.status,
+                "tenant": body.tenant_id,
+                "platform": body.platform_id,
+                "serial": body.serial,
+                "asset_tag": body.asset_tag,
+                "description": body.description,
+            },
+        )
+        t.target_id = raw["id"]
+    return DeviceWrite(device=to_device(raw))
 
 
 @router.get("/devices/{device_id}", response_model=DeviceDetail)

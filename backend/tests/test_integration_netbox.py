@@ -77,8 +77,10 @@ async def _purge(nb: NetBoxClient) -> None:
         "dcim/device-types/",
         "dcim/device-roles/",
         "dcim/manufacturers/",
+        "dcim/locations/",
         "dcim/sites/",
         "ipam/vrfs/",
+        "tenancy/tenants/",
     ):
         for obj in await nb.list_all(path, {"q": "lanvex-it"}):
             await nb.delete(f"{path}{obj['id']}/")
@@ -622,3 +624,76 @@ async def test_gateway_dns_and_routes_compared_and_recorded(
     c = ok(await api.get(f"/api/v1/servers/{s['id']}/comparison"))
     assert {r["status"] for r in c["settings"]} == {"match"}
     ok(await api.delete(f"/api/v1/servers/{s['id']}"), 204)
+
+
+async def test_a_device_added_and_scopes_tenants_and_nat_recorded(
+    api: httpx.AsyncClient, nb_admin: NetBoxClient, infra: dict[str, Any]
+) -> None:
+    tag, site = infra["tag"], infra["site"]
+    room = await nb_admin.post(
+        "dcim/locations/",
+        {"name": f"lanvex-it room {tag}", "slug": f"lanvex-it-room-{tag}", "site": site["id"]},
+    )
+    tenant = await nb_admin.post(
+        "tenancy/tenants/", {"name": f"lanvex-it tenant {tag}", "slug": f"lanvex-it-tenant-{tag}"}
+    )
+    kind, role = infra["device"]["device_type"]["id"], infra["device"]["role"]["id"]
+    assert kind in [
+        t["id"] for t in ok(await api.get("/api/v1/lookups/device-types", params={"q": "lanvex-it"}))
+    ]
+    rooms = ok(await api.get("/api/v1/lookups/locations", params={"site_id": site["id"]}))
+    assert [r["id"] for r in rooms] == [room["id"]]
+
+    body = {
+        "name": f"lanvex-it-srv-{tag}",
+        "role_id": role,
+        "device_type_id": kind,
+        "site_id": site["id"],
+        "location_id": room["id"],
+        "tenant_id": tenant["id"],
+        "status": "planned",
+    }
+    device = ok(await api.post("/api/v1/devices", json=body), 201)["device"]
+    stored = await nb_admin.get(f"dcim/devices/{device['id']}/")
+    assert (stored["location"]["id"], stored["tenant"]["id"], stored["status"]["value"]) == (
+        room["id"],
+        tenant["id"],
+        "planned",
+    )
+    assert (await api.post("/api/v1/devices", json=body)).status_code == 422
+
+    prefix = ok(
+        await api.post("/api/v1/prefixes", json={"prefix": "198.51.100.64/26", "name": "lanvex-it scoped"}),
+        201,
+    )
+    pid = prefix["prefix"]["id"]
+    ok(
+        await api.patch(
+            f"/api/v1/prefixes/{pid}",
+            json={"scope_type": "dcim.location", "scope_id": room["id"], "tenant_id": tenant["id"]},
+        )
+    )
+    stored = await nb_admin.get(f"ipam/prefixes/{pid}/")
+    assert (stored["scope_type"], stored["scope_id"], stored["tenant"]["id"]) == (
+        "dcim.location",
+        room["id"],
+        tenant["id"],
+    )
+
+    inside = ok(await api.post("/api/v1/ip-addresses", json={"address": "198.51.100.70/26"}), 201)[
+        "ip_address"
+    ]
+    outside = ok(await api.post("/api/v1/ip-addresses", json={"address": "198.51.100.71/26"}), 201)[
+        "ip_address"
+    ]
+    ip = ok(
+        await api.patch(
+            f"/api/v1/ip-addresses/{outside['id']}",
+            json={"nat_inside": "198.51.100.70", "tenant_id": tenant["id"]},
+        )
+    )["ip_address"]
+    assert ip["nat_inside"]["id"] == inside["id"] and ip["tenant"]["id"] == tenant["id"]
+    stored = await nb_admin.get(f"ipam/ip-addresses/{inside['id']}/")
+    assert [n["id"] for n in stored["nat_outside"]] == [outside["id"]]
+    ok(await api.patch(f"/api/v1/ip-addresses/{outside['id']}", json={"nat_inside": None}))
+    assert (await nb_admin.get(f"ipam/ip-addresses/{outside['id']}/"))["nat_inside"] is None

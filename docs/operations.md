@@ -111,8 +111,9 @@ every start. For your own NetBox, create a user (for example `lanvex`) and grant
 | IPAM: prefixes, IP addresses, VLANs, IP ranges | view, add, change, delete (IP ranges: only to change for [networks](networks.md), otherwise view) |
 | DCIM: interfaces | view, change (802.1Q mode and VLANs), add and delete (optional: recording a server interface the device lacks, adding and removing [networks](networks.md)) |
 | Extras: tags | view, add (Lanvex creates the `lanvex-gateway` and `lanvex-dhcp` tags once) |
-| IPAM: VRFs, roles, VLAN groups; DCIM: sites, device roles, manufacturers; Tenancy: tenants | view |
-| DCIM: devices; Virtualization: virtual machines | view; change (optional: recording a server's DNS servers, search domains and static routes in its local config context data) |
+| IPAM: VRFs, roles, VLAN groups; DCIM: regions, site groups, sites, locations, device roles, device types, manufacturers, platforms; Tenancy: tenants | view |
+| DCIM: devices | view; add (optional: *Add device*); change (optional: recording a server's DNS servers, search domains and static routes in its local config context data) |
+| Virtualization: virtual machines | view; change (optional, as for devices) |
 | Core: object changes | view (optional, for the overview's change feed) |
 | DCIM: cables | view (optional, for the topology map); add (optional, recording a cable seen over LLDP) |
 | Virtualization: VM interfaces | view (optional, to link servers to VMs); add (optional, as for devices) |

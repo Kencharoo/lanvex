@@ -1,16 +1,16 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Cpu, ExternalLink, Pencil } from "lucide-react";
+import { Cpu, ExternalLink, Pencil, Plus } from "lucide-react";
 import * as React from "react";
 import { useNavigate, useParams } from "react-router";
 import { DataTable, Pagination, SearchInput, Toolbar, type Column } from "@/components/data-table";
 import { Facts, PageHeader, Section } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogFooter } from "@/components/ui/dialog";
-import { Field, Select } from "@/components/ui/form";
+import { Field, Input, Select } from "@/components/ui/form";
 import { Badge, EmptyState, Notice, Skeleton, StatusBadge } from "@/components/ui/misc";
 import { useSession } from "@/app/session";
 import { api, errorMessage } from "@/lib/api";
-import { useLookup, useNetBoxWrite, useUrlState } from "@/lib/hooks";
+import { fieldError, useLookup, useNetBoxWrite, useUrlState } from "@/lib/hooks";
 import type { Device, DeviceDetail, Interface, Page, WriteResult } from "@/lib/types";
 import { absoluteTime, relativeTime } from "@/lib/utils";
 import { NotConfigured, isNotConfigured } from "./networks";
@@ -31,6 +31,8 @@ export function DevicesPage() {
     placeholderData: keepPreviousData,
   });
   const filtered = !!(values.q || values.site || values.role || values.status);
+  const { isAdmin } = useSession();
+  const [adding, setAdding] = React.useState(false);
 
   const columns: Column<Device>[] = [
     { key: "name", header: "Name", cell: (d) => <span className="font-medium">{d.name}</span> },
@@ -56,7 +58,16 @@ export function DevicesPage() {
 
   return (
     <>
-      <PageHeader title="Devices" />
+      <PageHeader
+        title="Devices"
+        actions={
+          isAdmin && (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              <Plus /> Add device
+            </Button>
+          )
+        }
+      />
       {isNotConfigured(list.error) ? (
         <NotConfigured />
       ) : (
@@ -104,14 +115,146 @@ export function DevicesPage() {
             rowLabel={(d) => `Open ${d.name}`}
             empty={
               <EmptyState icon={Cpu} title={filtered ? "No devices match these filters" : `No devices in ${nbName} yet`}>
-                {filtered ? "Try a broader search." : `Devices are added in ${nbName} (or imported later through discovery). They appear here automatically.`}
+                {filtered ? "Try a broader search." : `Add a device here, or in ${nbName}.`}
               </EmptyState>
             }
             footer={list.data && <Pagination count={list.data.count} limit={LIMIT} offset={offset} onChange={(o) => set({ offset: o })} noun="devices" />}
           />
         </>
       )}
+      {adding && <AddDeviceDialog onClose={() => setAdding(false)} onAdded={(d) => navigate(`/devices/${d.id}`)} />}
     </>
+  );
+}
+
+const DEVICE_STATUSES = [
+  { v: "active", label: "Active" },
+  { v: "planned", label: "Planned" },
+  { v: "staged", label: "Staged" },
+  { v: "offline", label: "Offline" },
+  { v: "inventory", label: "Inventory" },
+];
+
+function AddDeviceDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (d: Device) => void }) {
+  const nbName = useNetBoxLabel();
+  const roles = useLookup("device-roles");
+  const types = useLookup("device-types");
+  const sites = useLookup("sites");
+  const tenants = useLookup("tenants");
+  const [form, setForm] = React.useState({
+    name: "",
+    role_id: "",
+    device_type_id: "",
+    site_id: "",
+    location_id: "",
+    status: "active",
+    tenant_id: "",
+    serial: "",
+    description: "",
+  });
+  const locations = useLookup("locations", { site_id: Number(form.site_id) }, !!form.site_id);
+  const set = (k: keyof typeof form, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const num = (v: string) => (v ? Number(v) : null);
+  const save = useNetBoxWrite({
+    fn: () =>
+      api<WriteResult & { device: Device }>("/devices", {
+        method: "POST",
+        body: {
+          name: form.name,
+          role_id: num(form.role_id),
+          device_type_id: num(form.device_type_id),
+          site_id: num(form.site_id),
+          location_id: num(form.location_id),
+          status: form.status,
+          tenant_id: num(form.tenant_id),
+          serial: form.serial,
+          description: form.description,
+        },
+      }),
+    success: (r) => `Added ${r.device.name}`,
+    invalidate: [["devices"], ["lookup"]],
+    onSuccess: (r) => {
+      onClose();
+      onAdded(r.device);
+    },
+  });
+  const missing = [
+    !roles.isPending && !roles.data?.length && "device roles",
+    !types.isPending && !types.data?.length && "device types",
+    !sites.isPending && !sites.data?.length && "sites",
+  ].filter(Boolean);
+  const pick = (id: string, label: string, value: string, k: keyof typeof form, options: { id: number; label: string; hint?: string | null }[] | undefined, optional = false) => (
+    <Field label={label} htmlFor={id} optional={optional} error={fieldError(save.error, k)}>
+      <Select id={id} value={value} onChange={(e) => set(k, e.target.value)} required={!optional}>
+        <option value="">{optional ? "None" : "Choose…"}</option>
+        {options?.map((o) => (
+          <option key={o.id} value={o.id}>
+            {o.hint ? `${o.label} (${o.hint})` : o.label}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title="Add device" description={`Recorded in ${nbName}`}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate(undefined);
+          }}
+        >
+          <DialogBody>
+            {missing.length > 0 && <Notice tone="warn">{`${nbName} has no ${missing.join(", ")} yet: add them there first.`}</Notice>}
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Name" htmlFor="ad-name" error={fieldError(save.error, "name")}>
+                <Input id="ad-name" value={form.name} onChange={(e) => set("name", e.target.value)} required maxLength={64} spellCheck={false} />
+              </Field>
+              <Field label="Status" htmlFor="ad-status">
+                <Select id="ad-status" value={form.status} onChange={(e) => set("status", e.target.value)}>
+                  {DEVICE_STATUSES.map((x) => (
+                    <option key={x.v} value={x.v}>
+                      {x.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {pick("ad-role", "Role", form.role_id, "role_id", roles.data)}
+              {pick("ad-type", "Device type", form.device_type_id, "device_type_id", types.data)}
+              <Field label="Site" htmlFor="ad-site" error={fieldError(save.error, "site_id")}>
+                <Select id="ad-site" value={form.site_id} onChange={(e) => setForm((f) => ({ ...f, site_id: e.target.value, location_id: "" }))} required>
+                  <option value="">Choose…</option>
+                  {sites.data?.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {pick("ad-location", "Location", form.location_id, "location_id", form.site_id ? locations.data?.map((o) => ({ ...o, hint: null })) : [], true)}
+              {pick("ad-tenant", "Tenant", form.tenant_id, "tenant_id", tenants.data, true)}
+              <Field label="Serial number" htmlFor="ad-serial" optional>
+                <Input id="ad-serial" value={form.serial} onChange={(e) => set("serial", e.target.value)} maxLength={50} spellCheck={false} />
+              </Field>
+            </div>
+            <Field label="Description" htmlFor="ad-desc" optional>
+              <Input id="ad-desc" value={form.description} onChange={(e) => set("description", e.target.value)} maxLength={200} />
+            </Field>
+            {save.error && !fieldError(save.error, "name", "site_id", "role_id", "device_type_id", "location_id", "tenant_id") && (
+              <Notice tone="danger">{errorMessage(save.error)}</Notice>
+            )}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={save.isPending}>
+              Add device
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

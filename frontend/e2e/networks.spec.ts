@@ -89,3 +89,63 @@ test("delete requires typing the prefix", async ({ page }) => {
   await expect(page.getByText("Deleted 10.10.128.0/20")).toBeVisible();
   await expect(page.getByRole("row", { name: /10\.10\.128\.0\/20/ })).toHaveCount(0);
 });
+
+test("a prefix's scope and tenant, and an address's tenant and NAT", async ({ page, request }) => {
+  const headers = { Authorization: "Token e2e" };
+  await signIn(page);
+  await page.getByRole("row", { name: /10\.10\.20\.0\/24/ }).click();
+  await page.getByRole("button", { name: "Prefix actions" }).click();
+  await page.getByRole("menuitem", { name: "Edit details" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit 10.10.20.0/24" });
+  await edit.getByLabel("Used at").selectOption("dcim.location");
+  await edit.getByLabel("Location").selectOption({ label: "Building A (Koblenz HQ)" });
+  await edit.getByLabel("Tenant").selectOption({ label: "School" });
+  await edit.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Saved 10.10.20.0/24")).toBeVisible();
+  const prefix = (await (await request.get(`${NETBOX}/api/ipam/prefixes/?prefix=10.10.20.0/24`, { headers })).json()).results[0];
+  expect([prefix.scope_type, prefix.scope.name, prefix.tenant.name]).toEqual(["dcim.location", "Building A", "School"]);
+
+  // The PBX gets a public address translated to it.
+  await request.post(`${NETBOX}/api/ipam/ip-addresses/`, { headers, data: { address: "198.51.100.20/32", status: "active", tags: [] } });
+  await page.goto("/ip-addresses?q=198.51.100.20");
+  await page.getByRole("button", { name: "Actions for 198.51.100.20/32" }).click();
+  await page.getByRole("menuitem", { name: "Edit…" }).click();
+  const ip = page.getByRole("dialog", { name: "Edit 198.51.100.20/32" });
+  await ip.getByLabel("NAT inside").fill("10.10.20.9");
+  await ip.getByRole("button", { name: "Save changes" }).click();
+  await expect(ip.getByText("10.10.20.9 is not documented. Add it first.")).toBeVisible();
+  await ip.getByLabel("NAT inside").fill("10.10.20.5");
+  await ip.getByLabel("Tenant").selectOption({ label: "School" });
+  await ip.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("row", { name: /198\.51\.100\.20/ })).toContainText("NAT 10.10.20.5/24");
+  const nat = (await (await request.get(`${NETBOX}/api/ipam/ip-addresses/?address=198.51.100.20`, { headers })).json()).results[0];
+  expect([nat.nat_inside.address, nat.tenant.name]).toEqual(["10.10.20.5/24", "School"]);
+});
+
+test("adds a device", async ({ page, request }) => {
+  const headers = { Authorization: "Token e2e" };
+  await signIn(page);
+  await page.goto("/devices");
+  await page.getByRole("button", { name: "Add device" }).click();
+  const add = page.getByRole("dialog", { name: "Add device" });
+  await add.getByLabel("Name", { exact: true }).fill("kob-srv-02");
+  await add.getByLabel("Role", { exact: true }).selectOption({ label: "Server" });
+  await add.getByLabel("Device type", { exact: true }).selectOption({ label: "Server (Cisco)" });
+  await add.getByLabel("Site", { exact: true }).selectOption({ label: "Koblenz HQ" });
+  await add.getByLabel("Location", { exact: true }).selectOption({ label: "Building A" });
+  await add.getByRole("button", { name: "Add device" }).click();
+  await expect(page.getByRole("heading", { name: "kob-srv-02" })).toBeVisible();
+  const found = await (await request.get(`${NETBOX}/api/dcim/devices/?name=kob-srv-02`, { headers })).json();
+  expect([found.count, found.results[0].location.name, found.results[0].role.name]).toEqual([1, "Building A", "Server"]);
+
+  // The same name at the same site is refused before anything is written.
+  await page.goto("/devices");
+  await page.getByRole("button", { name: "Add device" }).click();
+  const again = page.getByRole("dialog", { name: "Add device" });
+  await again.getByLabel("Name", { exact: true }).fill("kob-srv-02");
+  await again.getByLabel("Role", { exact: true }).selectOption({ label: "Server" });
+  await again.getByLabel("Device type", { exact: true }).selectOption({ label: "Server (Cisco)" });
+  await again.getByLabel("Site", { exact: true }).selectOption({ label: "Koblenz HQ" });
+  await again.getByRole("button", { name: "Add device" }).click();
+  await expect(again.getByText("This site already has a device named kob-srv-02.")).toBeVisible();
+});

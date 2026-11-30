@@ -115,14 +115,14 @@ was, wann, von welcher Adresse und mit welchem Ergebnis.
 
 | Seite | Was Sie dort tun |
 |---|---|
-| **Networks** | Präfixe nach VRF und Hierarchie durchsehen, mit ihrer Auslastung. *Add network* führt in vier Schritten durch das Anlegen, mit laufenden Prüfungen (Host-Bits, Doppelte im VRF, Lage zwischen über- und untergeordneten Netzen, gültiges Gateway). Die Seite eines Netzes zeigt freie Bereiche und die nächsten freien Adressen; beim Löschen tippen Sie das Präfix ein und sehen, was mitgeht |
-| **IP Addresses** | Suchen und filtern, eine bestimmte Adresse anlegen oder die nächste freie nehmen, den Status ändern, eine Adresse einer Geräteschnittstelle zuweisen oder lösen. Die primäre IP eines Geräts ist geschützt |
+| **Networks** | Präfixe nach VRF und Hierarchie durchsehen, mit ihrer Auslastung. *Add network* führt in vier Schritten durch das Anlegen, mit laufenden Prüfungen (Host-Bits, Doppelte im VRF, Lage zwischen über- und untergeordneten Netzen, gültiges Gateway). Die Seite eines Netzes zeigt freie Bereiche und die nächsten freien Adressen; *Edit details* setzt Status, Rolle, Mandant, VLAN, Gateway und wo es genutzt wird (Region, Standortgruppe, Standort oder Ort); beim Löschen tippen Sie das Präfix ein und sehen, was mitgeht |
+| **IP Addresses** | Suchen und filtern, eine bestimmte Adresse anlegen oder die nächste freie nehmen; *Edit…* setzt Status, Rolle, Mandant, DNS-Namen, Beschreibung und die innere Adresse, deren NAT-Adresse sie ist; eine Adresse einer Geräteschnittstelle zuweisen oder lösen. Die primäre IP eines Geräts ist geschützt |
 | **VLANs** | VLANs anlegen, bearbeiten und löschen; IDs und Namen werden je VLAN-Gruppe geprüft |
-| **Devices** | Der Bestand mit Schnittstellen, 802.1Q-Modi, Adressen und VLANs. Die dokumentierten VLANs einer Schnittstelle lassen sich hier bearbeiten |
+| **Devices** | Der Bestand mit Schnittstellen, 802.1Q-Modi, Adressen und VLANs. *Add device* erfasst ein Gerät (Name, Rolle, Gerätetyp, Standort und Ort, Status, Mandant); seine Schnittstellen kommen aus dem Gerätetyp oder vom Server, mit dem es später verknüpft wird. Die dokumentierten VLANs einer Schnittstelle lassen sich hier bearbeiten |
 
 Das **Gateway** eines Netzes ist eine IP-Adresse darin mit dem Tag `lanvex-gateway`; Lanvex setzt und
-liest sie für Sie. Standorte, Racks, Kabel, Leitungen, virtuelle Maschinen und alles Weitere
-dokumentieren Sie direkt in **Lanvex Core**.
+liest sie für Sie. Standorte, Gerätetypen und -rollen, Racks, Kabel, Leitungen, virtuelle Maschinen
+und alles Weitere dokumentieren Sie direkt in **Lanvex Core**.
 
 ---
 

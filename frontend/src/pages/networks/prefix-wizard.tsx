@@ -22,6 +22,7 @@ interface Draft {
   status: PrefixStatus;
   role_id: string;
   site_id: string;
+  tenant_id: string;
   is_pool: boolean;
   gateway: string;
   gatewayEnabled: boolean;
@@ -35,6 +36,7 @@ const EMPTY: Draft = {
   status: "active",
   role_id: "",
   site_id: "",
+  tenant_id: "",
   is_pool: false,
   gateway: "",
   gatewayEnabled: true,
@@ -80,6 +82,7 @@ export function PrefixWizard({ open, onOpenChange, onCreated }: { open: boolean;
   const vlans = useLookup("vlans", undefined, open);
   const roles = useLookup("prefix-roles", undefined, open);
   const sites = useLookup("sites", undefined, open);
+  const tenants = useLookup("tenants", undefined, open);
   const local = parseCidr(draft.prefix);
   const validation = useServerValidation(draft, open);
   const v = validation.data;
@@ -107,6 +110,7 @@ export function PrefixWizard({ open, onOpenChange, onCreated }: { open: boolean;
           vlan_id: num(draft.vlan_id),
           role_id: num(draft.role_id),
           site_id: num(draft.site_id),
+          tenant_id: num(draft.tenant_id),
           is_pool: draft.is_pool,
           gateway: draft.gatewayEnabled && draft.status !== "container" && draft.gateway.trim() ? draft.gateway.trim() : null,
         },
@@ -245,16 +249,28 @@ export function PrefixWizard({ open, onOpenChange, onCreated }: { open: boolean;
                       </Select>
                     </Field>
                   </div>
-                  <Field label="Site" htmlFor="pf-site" optional hint="Where this network is used.">
-                    <Select id="pf-site" value={draft.site_id} onChange={(e) => set("site_id", e.target.value)} disabled={sites.isPending}>
-                      <option value="">No site</option>
-                      {sites.data?.map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Site" htmlFor="pf-site" optional hint="Where this network is used.">
+                      <Select id="pf-site" value={draft.site_id} onChange={(e) => set("site_id", e.target.value)} disabled={sites.isPending}>
+                        <option value="">No site</option>
+                        {sites.data?.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="Tenant" htmlFor="pf-tenant" optional>
+                      <Select id="pf-tenant" value={draft.tenant_id} onChange={(e) => set("tenant_id", e.target.value)} disabled={tenants.isPending}>
+                        <option value="">None</option>
+                        {tenants.data?.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </div>
                   <Field label="VLAN" htmlFor="pf-vlan" optional>
                     <Select id="pf-vlan" value={draft.vlan_id} onChange={(e) => set("vlan_id", e.target.value)} disabled={vlans.isPending}>
                       <option value="">No VLAN</option>
@@ -314,6 +330,8 @@ export function PrefixWizard({ open, onOpenChange, onCreated }: { open: boolean;
                     <dd className="capitalize">{draft.status}</dd>
                     <dt className="text-muted">Site</dt>
                     <dd>{selectedSite?.label ?? <span className="text-faint">None</span>}</dd>
+                    <dt className="text-muted">Tenant</dt>
+                    <dd>{tenants.data?.find((x) => String(x.id) === draft.tenant_id)?.label ?? <span className="text-faint">None</span>}</dd>
                     <dt className="text-muted">VLAN</dt>
                     <dd>{selectedVlan?.label ?? <span className="text-faint">None</span>}</dd>
                     <dt className="text-muted">Role</dt>

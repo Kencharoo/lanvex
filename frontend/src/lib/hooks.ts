@@ -6,7 +6,20 @@ import { ApiError, api, errorMessage } from "./api";
 import type { Option, WriteResult } from "./types";
 import { useNetBoxLabel } from "@/lib/system";
 
-export type LookupKind = "vrfs" | "prefix-roles" | "tenants" | "sites" | "vlan-groups" | "vlans" | "device-roles" | "manufacturers";
+export type LookupKind =
+  | "vrfs"
+  | "prefix-roles"
+  | "tenants"
+  | "regions"
+  | "site-groups"
+  | "sites"
+  | "locations"
+  | "vlan-groups"
+  | "vlans"
+  | "device-roles"
+  | "device-types"
+  | "platforms"
+  | "manufacturers";
 
 export function useLookup(kind: LookupKind, params?: { site_id?: number | null }, enabled = true) {
   return useQuery({

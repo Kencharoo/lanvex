@@ -57,7 +57,10 @@ def seed() -> None:
         "vrfs",
         "roles",
         "tenants",
+        "regions",
+        "site-groups",
         "sites",
+        "locations",
         "vlan-groups",
         "vlans",
         "prefixes",
@@ -67,6 +70,8 @@ def seed() -> None:
         "devices",
         "interfaces",
         "device-roles",
+        "device-types",
+        "platforms",
         "manufacturers",
         "object-changes",
         "cables",
@@ -84,6 +89,10 @@ def seed() -> None:
     add("vrfs", name="mgmt", rd="65000:99", description="")
     hq = add("sites", name="Koblenz HQ", slug="koblenz-hq")
     add("sites", name="Frankfurt DC", slug="frankfurt-dc")
+    add("regions", name="Rhineland-Palatinate", slug="rlp")
+    add("site-groups", name="Schools", slug="schools")
+    add("locations", name="Building A", slug="building-a", site=hq["id"])
+    add("tenants", name="School", slug="school")
     infra = add("roles", name="Infrastructure", slug="infrastructure")
     add("roles", name="Users", slug="users")
     campus = add("vlan-groups", name="Campus", slug="campus")
@@ -155,6 +164,7 @@ def seed() -> None:
     role_core = add("device-roles", name="Core switch", slug="core-switch", color="1f6feb")
     role_access = add("device-roles", name="Access switch", slug="access-switch", color="2da44e")
     role_server = add("device-roles", name="Server", slug="server", color="bf8700")
+    add("device-types", model="Server", slug="server", manufacturer=mfr["id"])
     sw = add(
         "devices",
         name="kob-core-01",
@@ -326,10 +336,14 @@ def ser(kind: str, o: dict[str, Any]) -> dict[str, Any]:
             vrf=_brief("ipam/vrfs", DB["vrfs"].get(vrf_id)),
             vlan=_brief("ipam/vlans", DB["vlans"].get(o.get("vlan"))),
             role=_brief("ipam/roles", DB["roles"].get(o.get("role"))),
-            tenant=None,
-            scope_type=None,
-            scope_id=None,
-            scope=None,
+            tenant=_brief("tenancy/tenants", DB["tenants"].get(o.get("tenant"))),
+            scope_type=o.get("scope_type"),
+            scope_id=o.get("scope_id"),
+            scope=_brief(
+                SCOPES[o["scope_type"]], DB[SCOPES[o["scope_type"]].split("/")[1]].get(o.get("scope_id"))
+            )
+            if o.get("scope_type") in SCOPES
+            else None,
             is_pool=o.get("is_pool", False),
             mark_utilized=o.get("mark_utilized", False),
             comments=o.get("comments", ""),
@@ -355,12 +369,22 @@ def ser(kind: str, o: dict[str, Any]) -> dict[str, Any]:
             status=_choice(o["status"]),
             role=_choice(o.get("role")),
             vrf=_brief("ipam/vrfs", DB["vrfs"].get(o.get("vrf"))),
-            tenant=None,
+            tenant=_brief("tenancy/tenants", DB["tenants"].get(o.get("tenant"))),
+            nat_inside=_brief("ipam/ip-addresses", DB["ip-addresses"].get(o.get("nat_inside"))),
+            nat_outside=[
+                _brief("ipam/ip-addresses", x)
+                for x in DB["ip-addresses"].values()
+                if x.get("nat_inside") == o["id"]
+            ],
             assigned_object_type="dcim.interface" if iface else None,
             assigned_object_id=iface["id"] if iface else None,
             assigned_object=assigned,
             tags=[ser_tag(t) for t in o.get("tags", [])],
         )
+    elif kind == "locations":
+        d.update(site=_brief("dcim/sites", DB["sites"].get(o.get("site"))))
+    elif kind == "device-types":
+        d.update(manufacturer=_brief("dcim/manufacturers", DB["manufacturers"].get(o.get("manufacturer"))))
     elif kind == "vlans":
         d.update(
             status=_choice(o["status"]),
@@ -376,15 +400,18 @@ def ser(kind: str, o: dict[str, Any]) -> dict[str, Any]:
         d.update(
             status=_choice(o["status"]),
             role=_brief("dcim/device-roles", DB["device-roles"].get(o.get("role"))),
+            device_type=o["device_type"]
+            if isinstance(o.get("device_type"), dict)
+            else ser("device-types", DB["device-types"][o["device_type"]]),
             site=_brief("dcim/sites", DB["sites"].get(o.get("site"))),
             primary_ip=_brief("ipam/ip-addresses", ip),
             primary_ip4=_brief("ipam/ip-addresses", ip),
             oob_ip=None,
             interface_count=sum(1 for i in DB["interfaces"].values() if i["device"] == o["id"]),
             platform=None,
-            location=None,
+            location=_brief("dcim/locations", DB["locations"].get(o.get("location"))),
             rack=None,
-            tenant=None,
+            tenant=_brief("tenancy/tenants", DB["tenants"].get(o.get("tenant"))),
             comments="",
             # No config contexts here: what a device renders is its own local context data.
             local_context_data=o.get("local_context_data"),
@@ -535,6 +562,8 @@ def matches(kind: str, o: dict[str, Any], qp: Any) -> bool:
         "devices",
         "vrfs",
         "sites",
+        "locations",
+        "device-types",
         "roles",
         "vlan-groups",
         "device-roles",
@@ -594,13 +623,24 @@ ROUTES = {
     "dcim/devices": "devices",
     "dcim/interfaces": "interfaces",
     "dcim/sites": "sites",
+    "dcim/regions": "regions",
+    "dcim/site-groups": "site-groups",
+    "dcim/locations": "locations",
     "dcim/device-roles": "device-roles",
+    "dcim/device-types": "device-types",
+    "dcim/platforms": "platforms",
     "dcim/manufacturers": "manufacturers",
     "dcim/cables": "cables",
     "tenancy/tenants": "tenants",
     "core/object-changes": "object-changes",
 }
 FK = {"vrf", "vlan", "role", "site", "group", "untagged_vlan"}
+SCOPES = {
+    "dcim.region": "dcim/regions",
+    "dcim.sitegroup": "dcim/site-groups",
+    "dcim.site": "dcim/sites",
+    "dcim.location": "dcim/locations",
+}
 CONTENT_TYPES = {
     "prefixes": "ipam.prefix",
     "ip-addresses": "ipam.ipaddress",
@@ -787,6 +827,7 @@ async def generic(
             if (
                 body.get(k) is not None
                 and k in ("vrf", "vlan", "role")
+                and kind in ("prefixes", "vlans", "ip-addresses")
                 and body[k] not in DB[{"vrf": "vrfs", "vlan": "vlans", "role": "roles"}[k]]
             ):
                 raise HTTPException(

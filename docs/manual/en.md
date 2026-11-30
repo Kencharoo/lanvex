@@ -111,14 +111,14 @@ when, from which address, and whether it worked.
 
 | Page | What you do there |
 |---|---|
-| **Networks** | Browse prefixes by VRF and hierarchy with their utilization. *Add network* walks through four steps with live checks (host bits, duplicates in the VRF, where it sits among parents and children, a valid gateway). A network's page shows free ranges and the next free addresses; deleting asks you to type the prefix and shows what goes with it |
-| **IP Addresses** | Search and filter, add a specific address or take the next free one, change the status, assign an address to a device's interface or release it. A device's primary IP is protected |
+| **Networks** | Browse prefixes by VRF and hierarchy with their utilization. *Add network* walks through four steps with live checks (host bits, duplicates in the VRF, where it sits among parents and children, a valid gateway). A network's page shows free ranges and the next free addresses; *Edit details* sets its status, role, tenant, VLAN, gateway and where it is used (a region, site group, site or location); deleting asks you to type the prefix and shows what goes with it |
+| **IP Addresses** | Search and filter, add a specific address or take the next free one; *Edit…* sets status, role, tenant, DNS name, description and the inside address it is the NAT address of; assign an address to a device's interface or release it. A device's primary IP is protected |
 | **VLANs** | Create, edit and delete VLANs; IDs and names are checked per VLAN group |
-| **Devices** | The inventory with interfaces, 802.1Q modes, addresses and VLANs. An interface's documented VLANs can be edited here |
+| **Devices** | The inventory with interfaces, 802.1Q modes, addresses and VLANs. *Add device* records one (name, role, device type, site and location, status, tenant); its interfaces come from its device type, or from the server it is later linked to. An interface's documented VLANs can be edited here |
 
 A network's **gateway** is an IP address in it tagged `lanvex-gateway`; Lanvex sets and reads it for you.
-Sites, racks, cables, circuits, virtual machines and the rest are documented in **Lanvex Core**
-directly.
+Sites, device types and roles, racks, cables, circuits, virtual machines and the rest are documented in
+**Lanvex Core** directly.
 
 ---
 

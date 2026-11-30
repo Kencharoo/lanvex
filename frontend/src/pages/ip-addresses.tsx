@@ -24,6 +24,17 @@ const STATUSES: { v: IPStatus; label: string }[] = [
   { v: "deprecated", label: "Deprecated" },
 ];
 
+const ROLES = [
+  { v: "loopback", label: "Loopback" },
+  { v: "secondary", label: "Secondary" },
+  { v: "anycast", label: "Anycast" },
+  { v: "vip", label: "VIP" },
+  { v: "vrrp", label: "VRRP" },
+  { v: "hsrp", label: "HSRP" },
+  { v: "glbp", label: "GLBP" },
+  { v: "carp", label: "CARP" },
+];
+
 type IPWrite = WriteResult & { ip_address: IPAddress };
 
 export function IPAddressesPage() {
@@ -32,6 +43,7 @@ export function IPAddressesPage() {
   const { values, set, offset } = useUrlState(["q", "parent", "status", "assigned", "vrf_id", "global_only", "family"] as const);
   const [creating, setCreating] = React.useState(false);
   const [assigning, setAssigning] = React.useState<IPAddress | null>(null);
+  const [editing, setEditing] = React.useState<IPAddress | null>(null);
   const [deleting, setDeleting] = React.useState<IPAddress | null>(null);
 
   const query = {
@@ -72,6 +84,11 @@ export function IPAddressesPage() {
         <span className="flex items-center gap-2">
           <span className="addr font-medium">{ip.address}</span>
           {ip.is_gateway && <Badge tone="accent">Gateway</Badge>}
+          {[...(ip.nat_inside ? [ip.nat_inside] : []), ...(ip.nat_outside ?? [])].map((n) => (
+            <span key={n.id} className="addr text-xs text-muted" title="NAT">
+              NAT {n.address}
+            </span>
+          ))}
         </span>
       ),
     },
@@ -116,6 +133,7 @@ export function IPAddressesPage() {
                   Mark as {s.label.toLowerCase()}
                 </MenuItem>
               ))}
+              <MenuItem onSelect={() => setEditing(ip)}>Edit…</MenuItem>
               <MenuSeparator />
               <MenuItem onSelect={() => setAssigning(ip)}>{ip.assigned ? "Move to another interface" : "Assign to interface"}</MenuItem>
               {ip.assigned && (
@@ -218,6 +236,7 @@ export function IPAddressesPage() {
       )}
       <CreateIPDialog open={creating} onOpenChange={setCreating} />
       <AssignDialog ip={assigning} onClose={() => setAssigning(null)} />
+      <EditIPDialog ip={editing} onClose={() => setEditing(null)} />
       <DeleteIPDialog ip={deleting} onClose={() => setDeleting(null)} />
     </>
   );
@@ -441,6 +460,108 @@ export function InterfacePicker({
         </Field>
       </div>
     </fieldset>
+  );
+}
+
+function EditIPDialog({ ip, onClose }: { ip: IPAddress | null; onClose: () => void }) {
+  const tenants = useLookup("tenants", undefined, !!ip);
+  const blank = { status: "active", role: "", tenant_id: "", dns_name: "", description: "", nat_inside: "" };
+  const [form, setForm] = React.useState(blank);
+  React.useEffect(() => {
+    if (!ip) return;
+    setForm({
+      status: ip.status.value,
+      role: ip.role?.value ?? "",
+      tenant_id: ip.tenant ? String(ip.tenant.id) : "",
+      dns_name: ip.dns_name,
+      description: ip.description,
+      nat_inside: ip.nat_inside?.address ?? "",
+    });
+  }, [ip]);
+  const set = (k: keyof typeof blank, v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const save = useNetBoxWrite({
+    fn: () => {
+      const body: Record<string, unknown> = {
+        status: form.status,
+        role: form.role,
+        tenant_id: form.tenant_id ? Number(form.tenant_id) : null,
+        dns_name: form.dns_name,
+        description: form.description,
+      };
+      if (form.nat_inside.trim() !== (ip?.nat_inside?.address ?? "")) body.nat_inside = form.nat_inside.trim();
+      return api<IPWrite>(`/ip-addresses/${ip!.id}`, { method: "PATCH", body });
+    },
+    success: (r) => `Saved ${r.ip_address.address}`,
+    invalidate: [["ip-addresses"], ["prefixes"]],
+    onSuccess: onClose,
+  });
+  return (
+    <Dialog open={!!ip} onOpenChange={(o) => !o && onClose()}>
+      {ip && (
+        <DialogContent title={`Edit ${ip.address}`}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate(undefined);
+            }}
+          >
+            <DialogBody>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Status" htmlFor="ei-status">
+                  <Select id="ei-status" value={form.status} onChange={(e) => set("status", e.target.value)}>
+                    {STATUSES.map((s) => (
+                      <option key={s.v} value={s.v}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Role" htmlFor="ei-role" optional>
+                  <Select id="ei-role" value={form.role} onChange={(e) => set("role", e.target.value)}>
+                    <option value="">None</option>
+                    {ROLES.map((r) => (
+                      <option key={r.v} value={r.v}>
+                        {r.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+              <Field label="Tenant" htmlFor="ei-tenant" optional>
+                <Select id="ei-tenant" value={form.tenant_id} onChange={(e) => set("tenant_id", e.target.value)}>
+                  <option value="">None</option>
+                  {tenants.data?.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="DNS name" htmlFor="ei-dns" optional error={fieldError(save.error, "dns_name")}>
+                  <Input id="ei-dns" value={form.dns_name} onChange={(e) => set("dns_name", e.target.value)} maxLength={255} spellCheck={false} />
+                </Field>
+                <Field label="NAT inside" htmlFor="ei-nat" optional hint="The inside address this one is translated from" error={fieldError(save.error, "nat_inside")}>
+                  <Input id="ei-nat" className="addr" value={form.nat_inside} onChange={(e) => set("nat_inside", e.target.value)} placeholder="10.0.0.5" spellCheck={false} />
+                </Field>
+              </div>
+              <Field label="Description" htmlFor="ei-desc" optional>
+                <Input id="ei-desc" value={form.description} onChange={(e) => set("description", e.target.value)} maxLength={200} />
+              </Field>
+              {save.error && !fieldError(save.error, "dns_name", "nat_inside") && <Notice tone="danger">{errorMessage(save.error)}</Notice>}
+            </DialogBody>
+            <DialogFooter>
+              <Button type="button" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={save.isPending}>
+                Save changes
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      )}
+    </Dialog>
   );
 }
 

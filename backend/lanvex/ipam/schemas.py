@@ -1,9 +1,11 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from lanvex.schemas import ApiModel, Choice, Meta, Ref, Tag
+
+ScopeType = Literal["dcim.region", "dcim.sitegroup", "dcim.site", "dcim.location"]
 
 
 class PrefixStatus(StrEnum):
@@ -80,8 +82,11 @@ class _PrefixFields(ApiModel):
     vlan_id: int | None = None
     role_id: int | None = None
     tenant_id: int | None = None
-    # Where the prefix is used: a site (NetBox's scope). null on an update removes it.
+    # Where the prefix is used (NetBox's scope): a region, site group, site or location, or site_id for a
+    # site. null on an update removes it.
     site_id: int | None = None
+    scope_type: ScopeType | None = None
+    scope_id: int | None = None
     is_pool: bool | None = None
     mark_utilized: bool | None = None
     comments: str | None = Field(default=None, max_length=10000)
@@ -91,6 +96,24 @@ class _PrefixFields(ApiModel):
     @classmethod
     def _strip(cls, v: object) -> object:
         return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> "_PrefixFields":
+        sent = self.model_fields_set
+        if "site_id" in sent and sent & {"scope_type", "scope_id"}:
+            raise ValueError("Give site_id, or scope_type with scope_id, not both.")
+        if sent & {"scope_type", "scope_id"} and (self.scope_type is None) != (self.scope_id is None):
+            raise ValueError("Give scope_type and scope_id together, or neither.")
+        return self
+
+    def scope(self) -> tuple[bool, str | None, int | None]:
+        """(sent, scope type, scope ID): whether the request sets the scope, and to what."""
+        sent = self.model_fields_set
+        if "site_id" in sent:
+            return True, "dcim.site" if self.site_id else None, self.site_id
+        if sent & {"scope_type", "scope_id"}:
+            return True, self.scope_type, self.scope_id
+        return False, None, None
 
 
 class PrefixCreate(_PrefixFields):
@@ -157,6 +180,11 @@ class AssignedInterface(ApiModel):
     object_type: str
 
 
+class NatRef(ApiModel):
+    id: int
+    address: str
+
+
 class IPAddress(ApiModel):
     id: int
     address: str
@@ -169,6 +197,8 @@ class IPAddress(ApiModel):
     description: str
     assigned: AssignedInterface | None
     is_gateway: bool
+    nat_inside: NatRef | None = None  # the inside address this one is translated from
+    nat_outside: list[NatRef] = Field(default_factory=list)  # outside addresses for this one
     tags: list[Tag]
     meta: Meta
 
@@ -178,6 +208,7 @@ class IPAddressCreate(ApiModel):
     vrf_id: int | None = None
     status: IPStatus = IPStatus.ACTIVE
     role: IPRole | None = None
+    tenant_id: int | None = None
     dns_name: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=200)
     interface_id: int | None = Field(default=None, description="dcim.interface id to assign to")
@@ -188,6 +219,9 @@ class IPAddressUpdate(ApiModel):
     role: IPRole | Literal[""] | None = None
     dns_name: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=200)
+    tenant_id: int | None = None
+    # The inside address this one is the NAT address of, as an address (10.0.0.5); null or "" removes it.
+    nat_inside: str | None = Field(default=None, max_length=64)
 
 
 class IPAssign(ApiModel):

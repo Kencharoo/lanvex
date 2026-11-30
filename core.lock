@@ -1,5 +1,5 @@
 # The Lanvex Core version this Lanvex release is built and tested with. scripts/fetch-core.sh puts
 # exactly this commit into ./core; release archives already contain it.
-commit=dffa49c39f7c4d3058e2a6b9ce1a4ef8acd076a7
+commit=2ecfd686daa058086576ca46656aed334a317c55
 tag=lanvex-core-1.4.0.dev0
 netbox=v4.7.5

@@ -117,6 +117,9 @@ def reset(host: str) -> None:
     sh(
         host,
         "systemctl stop 'lanvex-rollback-*.timer' 2>/dev/null; rm -rf /var/lib/lanvex/changes; "
+        # The DNS filters first: a dnsmasq on every address, as RESET restarts it, cannot start next to them.
+        "for u in $(systemctl list-units --plain --no-legend --all 'lanvex-dns@*' | cut -d' ' -f1); do "
+        "systemctl disable --now $u 2>/dev/null; done; "
         f"{RESET[host]}; rm -f /etc/lanvex/networks.json /etc/dnsmasq.d/lanvex.conf /etc/dnsmasq.d/nv-vlans.conf; "
         "for l in vlan50 vlan60; do ip link del $l 2>/dev/null; done; "
         # Access rules: Lanvex's nftables table and its unit, firewalld policies, forwarding as built.
@@ -728,8 +731,8 @@ def test_kea_serves_the_pools_where_it_is_set_up(host: str) -> None:
     ), refused
     sh(
         host,
-        "printf 'bind-dynamic\\nexcept-interface=lxdns\\n' > /etc/dnsmasq.d/lab-dns.conf && "
-        "systemctl restart dnsmasq",
+        "printf 'bind-dynamic\\nexcept-interface=lxdns\\naddress=/upstream.lanvex.test/192.0.2.53\\n' "
+        "> /etc/dnsmasq.d/lab-dns.conf && systemctl restart dnsmasq",
     )
     cid, plan = apply(host, request)
     kea = next(f for f in plan["files"] if f["path"] == "/etc/kea/lanvex-shared-networks.json")
@@ -742,5 +745,12 @@ def test_kea_serves_the_pools_where_it_is_set_up(host: str) -> None:
     assert sh(CLIENT, "nmcli -g IP4.DNS device show eth0.50").strip() == "10.99.53.1"
     sh(CLIENT, "ip route add 10.99.53.0/24 via 192.168.50.1 dev eth0.50")
     assert client_dns("10.99.53.1", "www.blocked.lanvex.test") == (3, 0)
-    code, answers = client_dns("10.99.53.1", host)  # from the server's /etc/hosts, through its dnsmasq
-    assert code == 0 and answers >= 1
+    try:  # answered by the server's dnsmasq, through the filter
+        assert client_dns("10.99.53.1", "upstream.lanvex.test") == (0, 1)
+    except AssertionError as e:
+        state = sh(
+            host,
+            "ss -lunp 'sport = :53'; cat /etc/lanvex/dns/vlan50.conf; ip -br address; "
+            "journalctl -u dnsmasq -u lanvex-dns@vlan50 -n 30 --no-pager; true",
+        )
+        raise AssertionError(f"{e}\n{state}") from None

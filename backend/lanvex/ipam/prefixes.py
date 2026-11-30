@@ -378,8 +378,8 @@ class PrefixService:
             "vlan": data.vlan_id,
             "role": data.role_id,
             "tenant": data.tenant_id,
-            "scope_type": "dcim.site" if data.site_id else None,
-            "scope_id": data.site_id,
+            "scope_type": data.scope()[1],
+            "scope_id": data.scope()[2],
             "is_pool": bool(data.is_pool),
             "mark_utilized": bool(data.mark_utilized),
             "comments": data.comments or "",
@@ -426,9 +426,9 @@ class PrefixService:
                     value = ""
                 payload[mapping.get(field, field)] = value
 
-        if "site_id" in sent:
-            payload["scope_type"] = "dcim.site" if data.site_id else None
-            payload["scope_id"] = data.site_id
+        scoped, scope_type, scope_id = data.scope()
+        if scoped:
+            payload["scope_type"], payload["scope_id"] = scope_type, scope_id
         if "vrf_id" in sent and data.vrf_id != (current.vrf.id if current.vrf else None):
             dup = await self.nb.count(PREFIXES, {"prefix": current.prefix, "vrf_id": vrf_filter(data.vrf_id)})
             if dup:

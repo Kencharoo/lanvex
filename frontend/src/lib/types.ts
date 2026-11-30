@@ -128,6 +128,10 @@ export interface IPAddress {
   description: string;
   assigned: { interface_id: number; interface_name: string; device: Ref | null; object_type: string } | null;
   is_gateway: boolean;
+  /** The inside address this one is the NAT (outside) address of. */
+  nat_inside?: { id: number; address: string } | null;
+  /** The outside addresses this one is translated to. */
+  nat_outside?: { id: number; address: string }[];
   tags: Tag[];
   meta: Meta;
 }

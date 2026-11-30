@@ -38,6 +38,10 @@
 - **DNS filters next to Kea**: Kea hands out the filter's address, and the filter passes on what it does
   not block to the DNS server on the server's address. Needs helper 8.
 - A network with a DNS filter no longer shows its DHCP pool as differing from the server.
+- **More of the documentation edited in Lanvex**: a prefix's tenant and where it is used (a region,
+  site group, site or location, not only a site); an IP address's role, tenant, DNS name, description
+  and NAT inside address (*Edit…*); **devices added** (*Devices, Add device*: name, role, device type,
+  site and location, status, tenant), with their interfaces from the device type.
 - **The manual**, in English and German ([docs/manual](docs/manual/en.md)): installing, first steps,
   documenting the network, servers and their changes, networks on a server, switches, discovery,
   monitoring, sign-in, running Lanvex, troubleshooting. *Manual* in the user menu opens it for the
@@ -45,7 +49,8 @@
 - `lanvexctl restart` applies changes to `.env` (it only restarted the containers before).
 
 Lanvex Core grants Lanvex's service account *change* on devices and virtual machines, for the
-recorded DNS and routes. With your own NetBox, grant it too if you want to record them
+recorded DNS and routes, *add* on devices, and *view* on regions, site groups, locations, device types
+and platforms. With your own NetBox, grant them too if you want to use these
 ([docs/operations.md](docs/operations.md#netbox-token-permissions)).
 
 New dependencies: ldap3 (LGPL-3.0, used unmodified as a library) for LDAP, joserfc (BSD) for ID tokens.

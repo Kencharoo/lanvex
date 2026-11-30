@@ -9,6 +9,7 @@ from lanvex.ipam.schemas import (
     IPAddress,
     IPAddressCreate,
     IPAddressUpdate,
+    NatRef,
 )
 from lanvex.netbox.client import NetBoxClient
 from lanvex.schemas import Page, choice, meta, ref, tags
@@ -40,9 +41,17 @@ def to_ip(raw: dict[str, Any]) -> IPAddress:
         description=raw.get("description") or "",
         assigned=assigned,
         is_gateway=any(t.get("slug") == GATEWAY_TAG_SLUG for t in raw_tags),
+        nat_inside=_nat(raw.get("nat_inside")),
+        nat_outside=[n for n in (_nat(x) for x in raw.get("nat_outside") or []) if n],
         tags=tags(raw_tags),
         meta=meta(raw),
     )
+
+
+def _nat(raw: dict[str, Any] | None) -> NatRef | None:
+    if not raw or not raw.get("id") or not raw.get("address"):
+        return None
+    return NatRef(id=int(raw["id"]), address=str(raw["address"]))
 
 
 class IPAddressService:
@@ -124,6 +133,7 @@ class IPAddressService:
             "vrf": data.vrf_id,
             "status": data.status.value,
             "role": data.role.value if data.role else "",
+            "tenant": data.tenant_id,
             "dns_name": data.dns_name or "",
             "description": data.description or "",
         }
@@ -153,6 +163,14 @@ class IPAddressService:
         payload: dict[str, Any] = {}
         for field in data.model_fields_set:
             value = getattr(data, field)
+            if field == "tenant_id":
+                payload["tenant"] = value
+                continue
+            if field == "nat_inside":
+                payload["nat_inside"] = (
+                    await self._nat_inside(ip_id, value) if value and value.strip() else None
+                )
+                continue
             if field in ("status", "role"):
                 value = value.value if hasattr(value, "value") else (value or "")
             elif value is None:
@@ -161,6 +179,33 @@ class IPAddressService:
         if payload:
             await self.nb.patch(f"{IPS}{ip_id}/", payload)
         return await self.get(ip_id)
+
+    async def _nat_inside(self, ip_id: int, text: str) -> int:
+        """The documented address `text` names (with or without its mask), for ip_id's NAT inside."""
+        value = text.strip()
+        try:
+            host = str(addr.parse_interface(value if "/" in value else f"{value}/32").ip)
+        except addr.AddressError as e:
+            raise ValidationFailed(e.message, fields={"nat_inside": [e.message]}) from e
+        found = [
+            r for r in (await self.nb.page(IPS, {"address": host}, limit=50)).results if r["id"] != ip_id
+        ]
+        if "/" in value:
+            found = [r for r in found if r["address"] == value]
+        if not found:
+            message = f"{value} is not documented. Add it first."
+            raise ValidationFailed(message, fields={"nat_inside": [message]})
+        if len(found) > 1:
+            current = await self.nb.get(f"{IPS}{ip_id}/")
+            vrf = (current.get("vrf") or {}).get("id")
+            same = [r for r in found if (r.get("vrf") or {}).get("id") == vrf]
+            if len(same) != 1:
+                message = (
+                    f"{value} is documented {len(found)} times: give it with its mask, or tidy up first."
+                )
+                raise ValidationFailed(message, fields={"nat_inside": [message]})
+            found = same
+        return int(found[0]["id"])
 
     async def assign(self, ip_id: int, interface_id: int) -> IPAddress:
         await self._check_interface(interface_id)

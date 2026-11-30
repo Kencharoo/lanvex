@@ -254,6 +254,31 @@ async def test_update_sends_only_changed_fields(
     assert json.loads(patch.calls.last.request.content) == {"description": "New name", "vlan": None}
 
 
+async def test_scope_and_tenant(admin: httpx.AsyncClient, netbox_mock: respx.MockRouter) -> None:
+    cidr = "10.60.0.0/24"
+    current = p.prefix(11, cidr, description="Old")
+    _readback(netbox_mock, current, cidr)
+    patch = netbox_mock.patch("ipam/prefixes/11/").respond(200, json=current)
+    r = await admin.patch(
+        "/api/v1/prefixes/11", json={"tenant_id": 4, "scope_type": "dcim.location", "scope_id": 7}
+    )
+    assert r.status_code == 200, r.text
+    assert json.loads(patch.calls.last.request.content) == {
+        "tenant": 4,
+        "scope_type": "dcim.location",
+        "scope_id": 7,
+    }
+    r = await admin.patch("/api/v1/prefixes/11", json={"scope_type": None, "scope_id": None})
+    assert json.loads(patch.calls.last.request.content) == {"scope_type": None, "scope_id": None}
+    for bad, message in (
+        ({"site_id": 3, "scope_type": "dcim.region", "scope_id": 2}, "not both"),
+        ({"scope_type": "dcim.region"}, "together"),
+        ({"scope_type": "dcim.device", "scope_id": 2}, "dcim.region"),
+    ):
+        r = await admin.patch("/api/v1/prefixes/11", json=bad)
+        assert r.status_code == 422 and message in r.text, r.text
+
+
 async def test_delete_requires_exact_confirmation(
     admin: httpx.AsyncClient, netbox_mock: respx.MockRouter
 ) -> None:

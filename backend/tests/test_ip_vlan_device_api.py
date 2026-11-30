@@ -92,6 +92,33 @@ async def test_release_unassigns(admin: httpx.AsyncClient, netbox_mock: respx.Mo
     }
 
 
+async def test_tenant_and_nat_inside(admin: httpx.AsyncClient, netbox_mock: respx.MockRouter) -> None:
+    public = p.ip(30, "198.51.100.30/32")
+    inside = p.ip(9, "10.0.0.9/24")
+    netbox_mock.get("ipam/ip-addresses/30/").respond(
+        200,
+        json=public
+        | {"nat_inside": {"id": 9, "address": "10.0.0.9/24"}, "tenant": {"id": 4, "name": "School"}},
+    )
+    netbox_mock.get("ipam/ip-addresses/", params={"address": "10.0.0.9"}).respond(200, json=p.page([inside]))
+    netbox_mock.get("ipam/ip-addresses/", params={"address": "10.0.0.8"}).respond(200, json=p.page([]))
+    patch = netbox_mock.patch("ipam/ip-addresses/30/").respond(200, json={})
+    r = await admin.patch("/api/v1/ip-addresses/30", json={"tenant_id": 4, "nat_inside": " 10.0.0.9 "})
+    assert r.status_code == 200, r.text
+    assert json.loads(patch.calls.last.request.content) == {"tenant": 4, "nat_inside": 9}
+    ip = r.json()["ip_address"]
+    assert ip["nat_inside"] == {"id": 9, "address": "10.0.0.9/24"} and ip["tenant"]["name"] == "School"
+
+    r = await admin.patch("/api/v1/ip-addresses/30", json={"nat_inside": "", "tenant_id": None})
+    assert json.loads(patch.calls.last.request.content) == {"nat_inside": None, "tenant": None}
+    for bad, message in (
+        ({"nat_inside": "10.0.0.8"}, "not documented"),
+        ({"nat_inside": "10.0.0"}, "10.0.0"),
+    ):
+        r = await admin.patch("/api/v1/ip-addresses/30", json=bad)
+        assert r.status_code == 422 and message in r.json()["error"]["message"], r.text
+
+
 async def test_vlan_crud_and_group_uniqueness(
     admin: httpx.AsyncClient, netbox_mock: respx.MockRouter
 ) -> None:
@@ -110,6 +137,63 @@ async def test_vlan_crud_and_group_uniqueness(
 
     r = await admin.post("/api/v1/vlans", json={"vid": 4095, "name": "bad"})
     assert r.status_code == 422
+
+
+GW2 = {
+    "id": 12,
+    "name": "gw2",
+    "status": {"value": "planned", "label": "Planned"},
+    "role": {"id": 1, "name": "Server", "slug": "server"},
+    "device_type": {
+        "id": 2,
+        "model": "Server",
+        "manufacturer": {"id": 1, "name": "Generic", "slug": "generic"},
+    },
+    "site": {"id": 1, "name": "HQ", "slug": "hq"},
+    "location": {"id": 4, "name": "Building A", "slug": "building-a"},
+}
+
+
+async def test_adding_a_device(admin: httpx.AsyncClient, netbox_mock: respx.MockRouter) -> None:
+    netbox_mock.get("dcim/devices/", params={"name": "gw2", "site_id": "1"}).respond(200, json=p.page([]))
+    post = netbox_mock.post("dcim/devices/").respond(201, json=GW2)
+    body = {
+        "name": " gw2 ",
+        "role_id": 1,
+        "device_type_id": 2,
+        "site_id": 1,
+        "location_id": 4,
+        "status": "planned",
+    }
+    r = await admin.post("/api/v1/devices", json=body)
+    assert r.status_code == 201, r.text
+    assert r.json()["state"] == "documented" and r.json()["device"]["location"]["name"] == "Building A"
+    assert json.loads(post.calls.last.request.content) == {
+        "name": "gw2",
+        "role": 1,
+        "device_type": 2,
+        "site": 1,
+        "location": 4,
+        "status": "planned",
+        "tenant": None,
+        "platform": None,
+        "serial": "",
+        "asset_tag": None,
+        "description": "",
+    }
+
+    netbox_mock.get("dcim/devices/", params={"name": "gw2", "site_id": "1"}).respond(200, json=p.page([GW2]))
+    r = await admin.post("/api/v1/devices", json=body)
+    assert r.status_code == 422 and "already has a device named gw2" in r.text
+    r = await admin.post("/api/v1/devices", json=body | {"status": "gone"})
+    assert r.status_code == 422
+
+
+async def test_readers_do_not_add_devices(reader: httpx.AsyncClient) -> None:
+    r = await reader.post(
+        "/api/v1/devices", json={"name": "x", "role_id": 1, "device_type_id": 2, "site_id": 1}
+    )
+    assert r.status_code == 403
 
 
 async def test_device_detail_collects_vlans(reader: httpx.AsyncClient, netbox_mock: respx.MockRouter) -> None:

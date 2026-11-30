@@ -10,7 +10,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/form";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, Skeleton, StatusBadge } from "@/components/ui/misc";
 import { useSession } from "@/app/session";
 import { api, errorMessage } from "@/lib/api";
-import { fieldError, useLookup, useNetBoxWrite } from "@/lib/hooks";
+import { fieldError, type LookupKind, useLookup, useNetBoxWrite } from "@/lib/hooks";
 import type { AvailableIP, AvailablePrefix, IPAddress, Page, Prefix, PrefixStatus, WriteResult } from "@/lib/types";
 import { absoluteTime, formatCount, relativeTime } from "@/lib/utils";
 import { useNetBoxLabel } from "@/lib/system";
@@ -172,7 +172,7 @@ export function PrefixSheet({ id, onClose, onSelect }: { id: number; onClose: ()
                   ["Gateway", p.gateway ? <span className="addr">{p.gateway.address}</span> : null],
                   ["Role", p.role?.name],
                   ["Tenant", p.tenant?.name],
-                  ["Scope", p.scope ? `${p.scope.name}` : null],
+                  ["Used at", p.scope ? `${p.scope.name} (${SCOPE_LABEL[p.scope_type ?? ""] ?? p.scope_type})` : null],
                   ["Child prefixes", p.children ? String(p.children) : "0"],
                   [
                     "IP addresses",
@@ -194,14 +194,22 @@ export function PrefixSheet({ id, onClose, onSelect }: { id: number; onClose: ()
   );
 }
 
+const SCOPES: { type: string; kind: LookupKind; label: string }[] = [
+  { type: "dcim.region", kind: "regions", label: "Region" },
+  { type: "dcim.sitegroup", kind: "site-groups", label: "Site group" },
+  { type: "dcim.site", kind: "sites", label: "Site" },
+  { type: "dcim.location", kind: "locations", label: "Location" },
+];
+const SCOPE_LABEL: Record<string, string> = Object.fromEntries(SCOPES.map((x) => [x.type, x.label.toLowerCase()]));
+
 function EditPrefixDialog({ prefix, open, onOpenChange }: { prefix: Prefix; open: boolean; onOpenChange: (o: boolean) => void }) {
   const nbName = useNetBoxLabel();
   const vlans = useLookup("vlans", undefined, open);
   const roles = useLookup("prefix-roles", undefined, open);
-  const sites = useLookup("sites", undefined, open);
-  // A scope other than a site (a region, a location) is kept as it is; it is edited in NetBox.
-  const otherScope = prefix.scope_type && prefix.scope_type !== "dcim.site" ? prefix.scope : null;
+  const tenants = useLookup("tenants", undefined, open);
   const [form, setForm] = React.useState(() => initial(prefix));
+  const scopeKind = SCOPES.find((x) => x.type === form.scope_type)?.kind ?? "sites";
+  const scopes = useLookup(scopeKind, undefined, open && !!form.scope_type);
   React.useEffect(() => {
     if (open) setForm(initial(prefix));
   }, [open, prefix]);
@@ -214,9 +222,15 @@ function EditPrefixDialog({ prefix, open, onOpenChange }: { prefix: Prefix; open
         status: form.status,
         vlan_id: form.vlan_id ? Number(form.vlan_id) : null,
         role_id: form.role_id ? Number(form.role_id) : null,
+        tenant_id: form.tenant_id ? Number(form.tenant_id) : null,
         comments: form.comments,
       };
-      if (!otherScope && form.site_id !== initial(prefix).site_id) body.site_id = form.site_id ? Number(form.site_id) : null;
+      const was = initial(prefix);
+      if (form.scope_type !== was.scope_type || form.scope_id !== was.scope_id) {
+        const scoped = form.scope_type && form.scope_id;
+        body.scope_type = scoped ? form.scope_type : null;
+        body.scope_id = scoped ? Number(form.scope_id) : null;
+      }
       if (form.status !== "container") {
         if (form.gateway.trim() && form.gateway.trim() !== prefix.gateway?.address) body.gateway = form.gateway.trim();
         if (!form.gateway.trim() && prefix.gateway) body.clear_gateway = true;
@@ -261,22 +275,40 @@ function EditPrefixDialog({ prefix, open, onOpenChange }: { prefix: Prefix; open
                 </Select>
               </Field>
             </div>
-            {otherScope ? (
-              <p className="text-[13px] text-muted">
-                Scope: {otherScope.name} ({prefix.scope_type?.replace("dcim.", "")}). Change it in {nbName}.
-              </p>
-            ) : (
-              <Field label="Site" htmlFor="ep-site" optional error={fieldError(save.error, "site_id", "scope_id")}>
-                <Select id="ep-site" value={form.site_id} onChange={(e) => set("site_id", e.target.value)}>
-                  <option value="">No site</option>
-                  {sites.data?.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.label}
+            <div className="grid gap-4 sm:grid-cols-[10rem_1fr]">
+              <Field label="Used at" htmlFor="ep-scope-type" optional>
+                <Select id="ep-scope-type" value={form.scope_type} onChange={(e) => setForm((f) => ({ ...f, scope_type: e.target.value, scope_id: "" }))}>
+                  <option value="">Anywhere</option>
+                  {SCOPES.map((x) => (
+                    <option key={x.type} value={x.type}>
+                      {x.label}
                     </option>
                   ))}
                 </Select>
               </Field>
-            )}
+              {form.scope_type && (
+                <Field label={SCOPES.find((x) => x.type === form.scope_type)?.label ?? "Scope"} htmlFor="ep-scope" error={fieldError(save.error, "scope_id", "scope_type", "site_id")}>
+                  <Select id="ep-scope" value={form.scope_id} onChange={(e) => set("scope_id", e.target.value)} required>
+                    <option value="">Choose…</option>
+                    {scopes.data?.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.hint ? `${o.label} (${o.hint})` : o.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
+            <Field label="Tenant" htmlFor="ep-tenant" optional error={fieldError(save.error, "tenant_id", "tenant")}>
+              <Select id="ep-tenant" value={form.tenant_id} onChange={(e) => set("tenant_id", e.target.value)}>
+                <option value="">None</option>
+                {tenants.data?.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
             <Field label="VLAN" htmlFor="ep-vlan" optional error={fieldError(save.error, "vlan_id", "vlan")}>
               <Select id="ep-vlan" value={form.vlan_id} onChange={(e) => set("vlan_id", e.target.value)}>
                 <option value="">No VLAN</option>
@@ -295,7 +327,7 @@ function EditPrefixDialog({ prefix, open, onOpenChange }: { prefix: Prefix; open
             <Field label="Comments" htmlFor="ep-comments" optional>
               <Textarea id="ep-comments" value={form.comments} onChange={(e) => set("comments", e.target.value)} />
             </Field>
-            {save.error && !fieldError(save.error, "name", "description", "vlan_id", "vlan", "gateway") && (
+            {save.error && !fieldError(save.error, "name", "description", "vlan_id", "vlan", "gateway", "scope_id", "scope_type", "site_id", "tenant_id", "tenant") && (
               <Notice tone="danger">{errorMessage(save.error)}</Notice>
             )}
           </DialogBody>
@@ -319,7 +351,9 @@ function initial(p: Prefix) {
     status: p.status.value as PrefixStatus,
     vlan_id: p.vlan ? String(p.vlan.id) : "",
     role_id: p.role ? String(p.role.id) : "",
-    site_id: p.scope_type === "dcim.site" && p.scope ? String(p.scope.id) : "",
+    tenant_id: p.tenant ? String(p.tenant.id) : "",
+    scope_type: p.scope && p.scope_type ? p.scope_type : "",
+    scope_id: p.scope ? String(p.scope.id) : "",
     gateway: p.gateway?.address ?? "",
     comments: p.comments,
   };

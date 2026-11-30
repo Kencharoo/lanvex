@@ -56,6 +56,19 @@ sourced files, bridge and bond stanzas, members with addresses refused, `wpa-psk
 ifupdown 0.8's own parser (`ifup --no-act`) taking every file Lanvex writes. With ifupdown 0.8.41
 on veth interfaces: a change applied and rolled back, a bridge created, removed and created again.
 
+### Prefix scopes and tenants, IP tenants and NAT, adding devices (unreleased)
+
+Against Lanvex Core (NetBox 4.7.5) running locally, as its own service account with the new
+permissions: a device added with its location, tenant and status, and the same name at the same site
+refused; device types and a site's locations listed for the form; a prefix used at a location, with a
+tenant; an address made the NAT address of another (NetBox shows it on both) and that removed again.
+API tests with stand-ins: what is sent for each scope type, scope type and ID only together, site or
+scope not both; NAT inside given as an address (with or without mask), one not documented refused;
+readers cannot add devices. Lanvex Core's own tests: the service account adds devices and reads device
+types and locations, but adds no device types and deletes no devices. In the browser, with the stand-in:
+a prefix's location and tenant, an address's NAT inside (an undocumented one refused) and tenant, a
+device added and the same name refused.
+
 ### The manual (unreleased)
 
 English and German, in `docs/manual`; every link and anchor checked; *Manual* in the user menu links
@@ -125,7 +138,7 @@ checked with `kea-dhcp4 -t`, Kea reloaded and asked over its control socket, a r
 fixed address and Kea's lease file has it; the pool removed and that rolled back. Since 1.4 with a DNS
 filter: refused while Debian's dnsmasq answers DNS on every address; with dnsmasq set to bind each
 address but `lxdns`'s, Kea hands the client the filter's address, a name below the blocked domain
-answers "no such name", and the server's own name resolves through dnsmasq on the server's address.
+answers "no such name", and a name only the server's dnsmasq knows resolves through the filter.
 A local check found that a dnsmasq on the wildcard address keeps a second one from binding a single
 address on the same port, hence the refusal.
 
@@ -373,9 +386,9 @@ with the helper installed through sudo exactly as documented. Only lab container
 
 | What | How |
 |---|---|
-| Backend | 542 tests: 478 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 9 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 53 SSH lab (6 reading, discovery and recording; 17 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
-| Frontend | Type check, 36 unit tests, production build; 15 Playwright tests in Chrome (3 in the lab job in CI, one of them changing a switch in software; 1 against Lanvex Core; 1 single sign-on across two sites; 1 reading two SNMP switches in software) |
-| Lanvex Core | Its own 22 tests (permissions of the service account, including changing devices but not adding or deleting them; the custom fields for DHCP and access rules; sign-in through Lanvex; its CSRF cookie for scripts), run for 1.4.0.dev0 |
+| Backend | 547 tests: 482 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 10 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 53 SSH lab (6 reading, discovery and recording; 17 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
+| Frontend | Type check, 36 unit tests, production build; 17 Playwright tests in Chrome (3 in the lab job in CI, one of them changing a switch in software; 1 against Lanvex Core; 1 single sign-on across two sites; 1 reading two SNMP switches in software) |
+| Lanvex Core | Its own 22 tests (permissions of the service account, including adding and changing devices but not deleting them; the custom fields for DHCP and access rules; sign-in through Lanvex; its CSRF cookie for scripts), run for 1.4.0.dev0 |
 | Helper | Runs on Python 3.7+ (checked with vermin); stdlib only, plus PyYAML on netplan hosts |
 
 ## Not verified yet
@@ -405,7 +418,6 @@ with the helper installed through sudo exactly as documented. Only lab container
   member; IPv6 DNS servers; DHCPv6 on ifupdown servers; nftables rules for DHCP (pointed out today).
 - Saving a switch's configuration after a change; discovery of devices no server or switch sees; a
   deployment wizard.
-- Editing prefix tenant and scopes other than a site, and IP tenant/role/NAT; device creation.
 
 ## Known limitations
 
