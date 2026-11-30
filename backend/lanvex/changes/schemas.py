@@ -207,9 +207,9 @@ class ChangeRequest(ApiModel):
             try:
                 ip = ipaddress.ip_address(text.strip())
             except ValueError:
-                raise ValueError(f"{text} is not an IPv4 address.") from None
-            if not isinstance(ip, ipaddress.IPv4Address):
-                raise ValueError("Only IPv4 DNS servers can be set so far.")
+                raise ValueError(f"{text} is not an IP address.") from None
+            if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+                raise ValueError(f"{ip} cannot be a DNS server.")
             out.append(str(ip))
         return out
 

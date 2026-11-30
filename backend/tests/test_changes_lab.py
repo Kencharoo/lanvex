@@ -247,6 +247,21 @@ async def test_networkmanager_dns_change_on_the_management_interface(lab) -> Non
     assert ipv4("lab-nm", "eth0") == ["172.30.0.12/24"]
 
 
+async def test_ipv6_dns_servers(lab) -> None:  # type: ignore[no-untyped-def]
+    api, runner = lab
+    s = await ready(api, "lab-netplan")
+    done = await run(api, runner, s, change("br0", ["10.11.0.1/24"], None, ["10.11.0.53", "fd00:11::53"]))
+    assert done["status"] == "succeeded", done
+    check = next(ch for ch in done["checks"] if ch["id"] == "dns")
+    assert check["ok"] is True and "10.11.0.53, fd00:11::53" in check["detail"], check
+    assert "fd00:11::53" in sh("lab-netplan", "cat /etc/netplan/50-lab.yaml")
+    # NetworkManager keeps IPv6 DNS servers in the profile's [ipv6]; lab-nm's eth0 has IPv6 off.
+    n = await ready(api, "lab-nm")
+    body = change("eth1", ["172.31.0.12/24"], None, ["172.31.0.1", "fd00:31::53"])
+    r = await api.post(f"/api/v1/servers/{n['id']}/changes", json=body)
+    assert r.status_code == 422 and "IPv6 is off" in r.text, r.text
+
+
 async def test_a_gateway_that_drops_ping_is_accepted_when_it_answers_arp(lab) -> None:  # type: ignore[no-untyped-def]
     """Many firewalls and routers do not answer ping. The gateway must still be there on the link."""
     api, runner = lab

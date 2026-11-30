@@ -433,6 +433,20 @@ async def test_management_interface_change_is_allowed_with_a_warning(
     assert "The default gateway changes from 172.30.0.1 to 172.30.0.254." in w
 
 
+async def test_ipv6_dns_servers_go_to_the_helper(
+    admin: httpx.AsyncClient, ready_server: str, fake: FakeServer
+) -> None:
+    await prepare(
+        admin, ready_server, dns_servers=["10.11.0.53", "2001:DB8::53"], dns_search=["school.example"]
+    )
+    plan = next(p for c, p in fake.calls if c == Cmd.HELPER_PLAN)
+    assert plan["dns"] == {"servers": ["10.11.0.53", "2001:db8::53"], "search": ["school.example"]}
+    r = await admin.post(
+        f"/api/v1/servers/{ready_server}/changes", json=BR0_SECONDARY | {"dns_servers": ["fe80::1"]}
+    )
+    assert r.status_code == 422 and "cannot be a DNS server" in r.text
+
+
 async def test_one_open_change_per_server_and_no_op_changes(
     admin: httpx.AsyncClient, ready_server: str, fake: FakeServer
 ) -> None:

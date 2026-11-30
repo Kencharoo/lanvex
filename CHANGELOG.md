@@ -38,6 +38,10 @@
 - **DNS filters next to Kea**: Kea hands out the filter's address, and the filter passes on what it does
   not block to the DNS server on the server's address. Needs helper 8.
 - A network with a DNS filter no longer shows its DHCP pool as differing from the server.
+- **IPv6 DNS servers** in server changes, next to IPv4 ones: the change's DNS servers are the
+  interface's whole list now (before, IPv6 servers already there were kept). On NetworkManager they go
+  into the profile's IPv6 settings, so the interface needs IPv6 on. The check after the change reads
+  IPv4 and IPv6 servers.
 - **More of the documentation edited in Lanvex**: a prefix's tenant and where it is used (a region,
   site group, site or location, not only a site); an IP address's role, tenant, DNS name, description
   and NAT inside address (*Edit…*); **devices added** (*Devices, Add device*: name, role, device type,

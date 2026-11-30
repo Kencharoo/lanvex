@@ -118,9 +118,9 @@ def test_dns_needs_resolvconf_or_resolved(etc: Path) -> None:
     with pytest.raises(h.Refused, match="resolvconf or systemd-resolved"):
         plan(dns={"servers": ["10.0.0.53"], "search": []})
     (etc / "000resolvconf").write_text("")
-    p = plan(dns={"servers": ["10.0.0.53", "10.0.0.54"], "search": ["school.example"]})
+    p = plan(dns={"servers": ["10.0.0.53", "fd00:30::53"], "search": ["school.example"]})
     assert diff(p["files"][0]["before"], p["files"][0]["after"]) == [
-        "+    dns-nameservers 10.0.0.53 10.0.0.54",
+        "+    dns-nameservers 10.0.0.53 fd00:30::53",
         "+    dns-search school.example",
     ]
 

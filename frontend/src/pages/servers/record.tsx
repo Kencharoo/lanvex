@@ -68,7 +68,7 @@ export function settingSeedFor(r: SettingRow, facts: HostFacts, nbName: string, 
     const why = unchangeable(name, facts);
     if (why) return why;
     const scope = scopes.find((x) => x.scope === name);
-    const servers = r.kind === "dns_servers" ? (r.documented ?? "") : (scope?.servers ?? []).filter((x) => !x.includes(":")).join(", ");
+    const servers = r.kind === "dns_servers" ? (r.documented ?? "") : (scope?.servers ?? []).join(", ");
     const search = r.kind === "dns_search" ? (r.documented ?? "") : (scope?.domains ?? []).filter((d) => d !== "~.").join(", ");
     return { iface: name!, dns: { servers, search }, note: `Sets the ${r.kind === "dns_servers" ? "DNS servers" : "search domains"} of ${name} as documented in ${nbName}.` };
   }

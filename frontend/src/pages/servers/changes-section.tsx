@@ -582,7 +582,7 @@ function draftFor(facts: HostFacts, iface: string): Draft {
     addresses: statics.length ? statics : [""],
     gateway,
     changeDns: false,
-    dns: (scope?.servers ?? []).filter((x) => !x.includes(":")).join(", "),
+    dns: (scope?.servers ?? []).join(", "),
     search: (scope?.domains ?? []).filter((d) => d !== "~.").join(", "),
     verifyName: "",
     changeV6: false,
@@ -769,7 +769,7 @@ function ChangeDialog({
                 <>
                   {!dnsKnown && <Notice tone="warn">Current DNS settings unknown; these replace them.</Notice>}
                   <Field label="DNS servers" htmlFor="chg-dns-servers" error={err("dns_servers")} hint="Comma-separated">
-                    <Input id="chg-dns-servers" className="addr" value={d.dns} placeholder="192.0.2.53, 192.0.2.54" onChange={(e) => set({ dns: e.target.value })} />
+                    <Input id="chg-dns-servers" className="addr" value={d.dns} placeholder="192.0.2.53, 2001:db8::53" onChange={(e) => set({ dns: e.target.value })} />
                   </Field>
                   <Field label="Search domains" htmlFor="chg-dns-search" optional error={err("dns_search")}>
                     <Input id="chg-dns-search" value={d.search} placeholder="example.net" onChange={(e) => set({ search: e.target.value })} />

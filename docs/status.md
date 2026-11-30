@@ -56,6 +56,15 @@ sourced files, bridge and bond stanzas, members with addresses refused, `wpa-psk
 ifupdown 0.8's own parser (`ifup --no-act`) taking every file Lanvex writes. With ifupdown 0.8.41
 on veth interfaces: a change applied and rolled back, a bridge created, removed and created again.
 
+### IPv6 DNS servers in server changes (unreleased)
+
+Helper unit tests: IPv4 and IPv6 servers validated (link-local refused), netplan's list replaced as a
+whole, NetworkManager's split into the profile's [ipv4] and [ipv6] (refused while IPv6 is off there,
+IPv6 servers removed from [ipv6] with the rest of it kept), ifupdown's `dns-nameservers`; the servers
+read back for the check from resolvectl, nmcli (with its escaped colons) and resolv.conf. API test:
+what is sent to the helper. Lab test (CI): an IPv4 and an IPv6 server on the netplan host, checked
+through systemd-resolved; refused on the NetworkManager host, whose profile has IPv6 off.
+
 ### Prefix scopes and tenants, IP tenants and NAT, adding devices (unreleased)
 
 Against Lanvex Core (NetBox 4.7.5) running locally, as its own service account with the new
@@ -386,7 +395,7 @@ with the helper installed through sudo exactly as documented. Only lab container
 
 | What | How |
 |---|---|
-| Backend | 547 tests: 482 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 10 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 53 SSH lab (6 reading, discovery and recording; 17 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
+| Backend | 551 tests: 485 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 10 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 54 SSH lab (6 reading, discovery and recording; 18 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
 | Frontend | Type check, 36 unit tests, production build; 17 Playwright tests in Chrome (3 in the lab job in CI, one of them changing a switch in software; 1 against Lanvex Core; 1 single sign-on across two sites; 1 reading two SNMP switches in software) |
 | Lanvex Core | Its own 22 tests (permissions of the service account, including adding and changing devices but not deleting them; the custom fields for DHCP and access rules; sign-in through Lanvex; its CSRF cookie for scripts), run for 1.4.0.dev0 |
 | Helper | Runs on Python 3.7+ (checked with vermin); stdlib only, plus PyYAML on netplan hosts |
@@ -415,7 +424,7 @@ with the helper installed through sudo exactly as documented. Only lab container
 ## Not built yet
 
 - **More kinds of server change.** Bridges and bonds with the interface Lanvex connects through as a
-  member; IPv6 DNS servers; DHCPv6 on ifupdown servers; nftables rules for DHCP (pointed out today).
+  member; DHCPv6 on ifupdown servers; nftables rules for DHCP (pointed out today).
 - Saving a switch's configuration after a change; discovery of devices no server or switch sees; a
   deployment wizard.
 

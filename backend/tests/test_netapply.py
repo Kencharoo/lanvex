@@ -88,10 +88,13 @@ def test_validate_rejects_interface_names(name):
 def test_validate_rejects_bad_dns():
     with pytest.raises(h.Refused, match="not a valid domain"):
         h.validate_change({"interface": "eth0", "ipv4": {"method": "dhcp"}, "dns": {"search": ["a b"]}})
-    with pytest.raises(h.Refused, match="not an IPv4 address"):
-        h.validate_change(
-            {"interface": "eth0", "ipv4": {"method": "dhcp"}, "dns": {"servers": ["dns.example"]}}
-        )
+    for bad, message in (("dns.example", "not an IP address"), ("fe80::1", "cannot be a DNS server")):
+        with pytest.raises(h.Refused, match=message):
+            h.validate_change({"interface": "eth0", "ipv4": {"method": "dhcp"}, "dns": {"servers": [bad]}})
+    ok = h.validate_change(
+        {"interface": "eth0", "ipv4": {"method": "dhcp"}, "dns": {"servers": ["192.0.2.53", "2001:DB8::53"]}}
+    )
+    assert ok["dns_servers"] == ["192.0.2.53", "2001:db8::53"]
 
 
 def test_check_id():
@@ -104,7 +107,7 @@ def test_check_id():
 # ---- netplan ----------------------------------------------------------------------------------------------
 
 
-def test_edit_definition_keeps_ipv6_and_other_routes():
+def test_edit_definition_keeps_ipv6_addresses_and_other_routes():
     old = {
         "dhcp4": True,
         "addresses": ["192.0.2.10/24", "2001:db8::10/64", {"192.0.2.11/24": {"label": "eth0:1"}}],
@@ -126,10 +129,15 @@ def test_edit_definition_keeps_ipv6_and_other_routes():
             {"to": "10.50.0.0/16", "via": "192.0.2.254"},
             {"to": "default", "via": "10.0.0.1"},
         ],
-        "nameservers": {"addresses": ["10.0.0.53", "2001:db8::53"], "search": ["example.net"]},
+        "nameservers": {
+            "addresses": ["10.0.0.53"],
+            "search": ["example.net"],
+        },  # the change's servers, all of them
         "mtu": 9000,
     }
     assert old["gateway4"] == "192.0.2.1"  # the input is not modified
+    both = h.edit_netplan_definition(old, change(dns_servers=["10.0.0.53", "2001:db8::53"]))
+    assert both["nameservers"]["addresses"] == ["10.0.0.53", "2001:db8::53"]
 
 
 def test_edit_definition_to_dhcp_and_without_dns():
@@ -1215,6 +1223,32 @@ def test_keyfile_routes_only_and_a_profile_without_ipv6():
         ),
     )
     assert with_v6.endswith("[ipv6]\nmethod=auto\n")
+
+
+def test_keyfile_ipv6_dns_servers():
+    both = change(addresses=["172.31.0.12/24"], gateway=None, dns_servers=["172.31.0.53", "2001:db8::53"])
+    with pytest.raises(h.Refused, match="IPv6 is off"):
+        h.edit_keyfile(KEYFILE, both)  # method=disabled
+    after = h.edit_keyfile(KEYFILE, both | {"ipv6": {"method": "auto", "addresses": [], "gateway": None}})
+    assert "\ndns=172.31.0.53;\n" in after.split("[ipv6]")[0]
+    assert after.split("[ipv6]")[1] == "\nmethod=auto\ndns=2001:db8::53;\n"
+    # Only IPv4 servers now: the IPv6 ones go, the rest of [ipv6] stays.
+    v6 = KEYFILE.replace("method=disabled", "method=auto\ndns=2001:db8::53;\naddr-gen-mode=stable-privacy")
+    after = h.edit_keyfile(v6, change(addresses=["172.31.0.12/24"], gateway=None))
+    assert after.split("[ipv6]")[1] == "\nmethod=auto\naddr-gen-mode=stable-privacy\n"
+
+
+def test_dns_servers_read_for_the_check(monkeypatch):  # type: ignore[no-untyped-def]
+    out = {"resolvectl": "Link 2 (eth0): 10.0.0.53 2001:DB8::53%eth0 1.1.1.1#one.one.one.one\n"}
+    monkeypatch.setattr(
+        h, "run", lambda argv, timeout=60, check=False: subprocess.CompletedProcess(argv, 0, out[argv[0]], "")
+    )
+    monkeypatch.setattr(h, "which", lambda name: name == "resolvectl")
+    assert h.dns_servers("eth0") == ["10.0.0.53", "2001:db8::53", "1.1.1.1"]
+    monkeypatch.setattr(h, "which", lambda name: None)
+    monkeypatch.setattr(h, "nm_running", lambda: True)
+    out["nmcli"] = "10.0.0.53 | 10.0.0.54\n2001\\:db8\\:\\:53\n"
+    assert h.dns_servers("eth0") == ["10.0.0.53", "10.0.0.54", "2001:db8::53"]
 
 
 def test_routes_check_compares_what_the_kernel_has(monkeypatch):

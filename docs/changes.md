@@ -1,8 +1,8 @@
 # Changing server configuration
 
 Lanvex can change the IP configuration of one interface on a Linux server: its static IPv4
-addresses (or switching to DHCP), its default gateway, and optionally its DNS servers and search
-domains, its IPv6 settings and its static routes. It can also give a server VLAN networks with
+addresses (or switching to DHCP), its default gateway, and optionally its DNS servers (IPv4 and
+IPv6) and search domains, its IPv6 settings and its static routes. It can also give a server VLAN networks with
 DHCP, from the documentation in Lanvex Core: see [networks.md](networks.md). Every change is previewed, approved by an administrator, applied by
 the server itself, verified, and rolled back automatically if anything fails or Lanvex loses contact.
 
@@ -221,8 +221,9 @@ Lanvex warns before approval when a change touches the interface it connects thr
 or replaces the default gateway, or turns DHCP off. Loopback interfaces and interfaces that are part
 of a bridge or bond cannot be changed. Only one change per server can be open at a time.
 
-The helper adds its own checks: addresses, gateways and DNS servers must be valid IPv4 values; the
-gateway must be inside one of the interface's subnets; the file must not have changed since the
+The helper adds its own checks: addresses and gateways must be valid values of their family, DNS
+servers IPv4 or IPv6 addresses (not link-local); the gateway must be inside one of the interface's
+subnets; the file must not have changed since the
 preview; only one change runs at a time on a server.
 
 ## Turning it on

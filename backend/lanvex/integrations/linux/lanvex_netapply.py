@@ -322,6 +322,17 @@ def check_ipv4_address(text: object, field: str) -> ipaddress.IPv4Interface:
     return a
 
 
+def check_dns_server(text: object) -> str:
+    """An IPv4 or IPv6 DNS server address (not link-local: it would need an interface to go with it)."""
+    try:
+        ip = ipaddress.ip_address(text)  # type: ignore[arg-type]
+    except (ValueError, TypeError) as e:
+        raise Refused("invalid_request", "dns.servers: %r is not an IP address." % (text,)) from e
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise Refused("invalid_request", "dns.servers: %s cannot be a DNS server." % ip)
+    return str(ip)
+
+
 def check_ipv4(text: object, field: str) -> ipaddress.IPv4Address:
     try:
         ip = ipaddress.ip_address(text)  # type: ignore[arg-type]
@@ -503,7 +514,7 @@ def validate_change(req: dict) -> dict:
     else:
         if not isinstance(dns, dict):
             raise Refused("invalid_request", "dns must be an object or null.")
-        servers = [str(check_ipv4(s, "dns.servers")) for s in (dns.get("servers") or [])]
+        servers = [check_dns_server(s) for s in (dns.get("servers") or [])]
         search = [check_domain(d, "dns.search") for d in (dns.get("search") or [])]
         if len(servers) > 8 or len(search) > 16:
             raise Refused("invalid_request", "Too many DNS servers or search domains.")
@@ -711,10 +722,7 @@ def edit_netplan_definition(defn: dict, change: dict) -> dict:
     if change["dns_servers"] is None:
         return d
     ns = dict(d.get("nameservers") or {})
-    kept_servers = [
-        s for s in (ns.get("addresses") or []) if not isinstance(_ip_or_none(s), ipaddress.IPv4Address)
-    ]
-    servers = list(change["dns_servers"]) + kept_servers
+    servers = list(change["dns_servers"])  # IPv4 and IPv6: the whole list
     if servers:
         ns["addresses"] = servers
     else:
@@ -1011,8 +1019,9 @@ def nm_ipv4_lines(change: dict) -> list:
         lines.append("address%d=%s" % (i, a))
     if change["gateway"]:
         lines.append("gateway=%s" % change["gateway"])
-    if change["dns_servers"]:
-        lines.append("dns=%s;" % ";".join(change["dns_servers"]))
+    v4 = [x for x in change["dns_servers"] or [] if ":" not in x]
+    if v4:
+        lines.append("dns=%s;" % ";".join(v4))
     if change["dns_search"]:
         lines.append("dns-search=%s;" % ";".join(change["dns_search"]))
     if change.get("routes") is not None:
@@ -1029,6 +1038,9 @@ def nm_ipv6_lines(change: dict) -> list:
             lines.append("address%d=%s" % (i, a))
         if ipv6["gateway"]:
             lines.append("gateway=%s" % ipv6["gateway"])
+    v6 = [x for x in change["dns_servers"] or [] if ":" in x]
+    if v6:
+        lines.append("dns=%s;" % ";".join(v6))
     if change.get("routes") is not None:
         lines += nm_route_lines(change["routes"], 6)
     return lines
@@ -1076,13 +1088,37 @@ def edit_keyfile(text: str, change: dict) -> str:
             (ipv6 is not None and NM_IPV4_KEYS.match(key))
             or (ipv6 is not None and ipv6["gateway"] and key == "never-default")
             or (routes_change and NM_ROUTE_KEYS.match(key))
+            or (dns_changes and NM_DNS_KEYS.match(key))
         )
 
+    if any(":" in x for x in change["dns_servers"] or []):
+        method6 = (
+            NM_IPV6_METHOD[ipv6["method"]] if ipv6 is not None else keyfile_value(text, "ipv6", "method")
+        )
+        if method6 in (None, "ignore", "disabled"):
+            raise Refused(
+                "invalid_request",
+                "IPv6 is off in this interface's profile: set its IPv6 in the same change to give it IPv6 "
+                "DNS servers.",
+            )
+
     text = edit_keyfile_section(text, "ipv4", nm_ipv4_lines(change), managed4, create=True)
-    if ipv6 is not None or routes_change:
+    if ipv6 is not None or routes_change or dns_changes:
         new6 = nm_ipv6_lines(change)
         text = edit_keyfile_section(text, "ipv6", new6, managed6, create=bool(new6))
     return text
+
+
+def keyfile_value(text: str, section: str, key: str) -> str | None:
+    """A key's value in a keyfile section, or None."""
+    current = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+        elif current == section and _key(line) == key:
+            return stripped.split("=", 1)[1].strip()
+    return None
 
 
 def edit_keyfile_section(text: str, name: str, new: list, managed, create: bool) -> str:
@@ -4946,15 +4982,26 @@ def gateway_check(iface: str, gateway: str) -> dict:
     return dict(check, ok=False, detail=detail)
 
 
+def _servers(words: list) -> list:
+    """The DNS server addresses among words like 10.0.0.53, 2001:db8::53%eth0 or 1.1.1.1#name."""
+    out = []
+    for w in words:
+        ip = _ip_or_none(w.split("#", 1)[0].split("%", 1)[0])
+        if ip is not None and str(ip) not in out:
+            out.append(str(ip))
+    return out
+
+
 def dns_servers(iface: str) -> list | None:
+    """The DNS servers in use for iface, IPv4 and IPv6."""
     if which("resolvectl"):
         r = run(["resolvectl", "dns", iface], timeout=15)
-        if r.returncode == 0:
-            return re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", r.stdout.split(":", 1)[-1])
+        if r.returncode == 0:  # "Link 2 (eth0): 10.0.0.53 2001:db8::53"
+            return _servers(r.stdout.split("):", 1)[-1].split())
     if nm_running():
-        r = run(["nmcli", "-g", "IP4.DNS", "device", "show", iface], timeout=15)
+        r = run(["nmcli", "-g", "IP4.DNS,IP6.DNS", "device", "show", iface], timeout=15)
         if r.returncode == 0:
-            return [s.strip() for s in r.stdout.replace("|", "\n").splitlines() if s.strip()]
+            return _servers(r.stdout.replace("|", "\n").replace("\\:", ":").split())
     if os.path.exists("/etc/network/if-up.d/000resolvconf") or os.path.exists(
         "/etc/network/if-up.d/resolvconf"
     ):
@@ -4962,7 +5009,7 @@ def dns_servers(iface: str) -> list | None:
             text = read_text("/etc/resolv.conf")
         except OSError:
             return None
-        return re.findall(r"(?m)^\s*nameserver\s+(\d{1,3}(?:\.\d{1,3}){3})\s*$", text)
+        return _servers(re.findall(r"(?m)^\s*nameserver\s+(\S+)\s*$", text))
     return None
 
 
