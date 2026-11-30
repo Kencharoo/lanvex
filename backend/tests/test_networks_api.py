@@ -801,3 +801,47 @@ def test_what_a_takeover_would_drop() -> None:
     req.dhcp.pools[0].reservations[0].mac = "aa:bb:cc:00:00:06"  # type: ignore[union-attr]
     missing, _ = takeover_gaps(found, req)
     assert missing == ["gast: the fixed address 192.168.50.20 for aa:bb:cc:00:00:05 (nas) is not documented."]
+
+
+async def test_the_switch_port_a_network_needs(
+    admin: httpx.AsyncClient, core: CoreStandIn, fake: FakeServer, automation: None
+) -> None:
+    """router-01's trunk (eth0) is plugged into Gi1/0/6 of a switch Lanvex reads, which does not carry VLAN
+    50 yet: the network says so, and a switch change can add it tagged there."""
+    from .snmp_agent import COMMUNITY, Agent
+    from .switch_tables import access_switch, qfdb
+
+    agent = Agent(access_switch() | qfdb(1, "f2:a8:f3:85:3c:16", 6))
+    try:
+        r = await admin.post(
+            "/api/v1/switches",
+            json={
+                "name": "sw-access",
+                "address": "127.0.0.1",
+                "port": agent.port,
+                "credentials": {"version": "2c", "community": COMMUNITY},
+            },
+        )
+        sw = r.json()["id"]
+        assert (await admin.post(f"/api/v1/switches/{sw}/read")).json()["last_status"] == "ok"
+        sid = await router_01(admin, fake)
+        (n,) = (await admin.post(f"/api/v1/servers/{sid}/networks", json=NEW)).json()["networks"]
+        assert n["switch"] | {"switch_id": None} == {
+            "switch_id": None,
+            "switch_name": "sw-access",
+            "if_index": 6,
+            "port": "Gi1/0/6",
+            "carried": False,
+            "vlan_exists": False,
+            "untagged": 1,
+            "tagged": [],
+            "changes_enabled": False,
+        }
+        await admin.patch(f"/api/v1/switches/{sw}", json={"changes_enabled": True})
+        c = await admin.post(
+            f"/api/v1/switches/{sw}/vlans",
+            json={"action": "create", "vlan": 50, "name": "Klasse 5", "tagged": [6]},
+        )
+        assert c.status_code == 201 and c.json()["summary"] == "Create VLAN 50 Klasse 5, tagged on Gi1/0/6"
+    finally:
+        agent.stop()

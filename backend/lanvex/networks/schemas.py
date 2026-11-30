@@ -1,4 +1,5 @@
 import ipaddress
+import uuid
 from datetime import datetime
 from typing import Literal
 
@@ -52,6 +53,20 @@ class OnServer(ApiModel):
 AccessStatus = Literal["in_sync", "differs", "invalid"]
 
 
+class SwitchCarry(ApiModel):
+    """The switch port the network's trunk is plugged into, as that switch's last read shows it."""
+
+    switch_id: uuid.UUID
+    switch_name: str
+    if_index: int
+    port: str
+    carried: bool  # the port has the network's VLAN
+    vlan_exists: bool  # the switch has the VLAN at all
+    untagged: int | None  # the port's untagged VLAN (or PVID) and tagged VLANs now
+    tagged: list[int]
+    changes_enabled: bool  # changes are allowed for that switch
+
+
 class ServerNetwork(ApiModel):
     name: str
     parent: str | None
@@ -73,6 +88,7 @@ class ServerNetwork(ApiModel):
     access_on_server: AccessSettings | None = None
     access_status: AccessStatus | None = None  # None: comes with the network, or not Lanvex's
     access_problem: str | None = None
+    switch: SwitchCarry | None = None  # None: the trunk is on no switch Lanvex reads
 
 
 class NetworksView(ApiModel):

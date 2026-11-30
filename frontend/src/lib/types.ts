@@ -821,6 +821,18 @@ export interface ServerNetwork {
   access_on_server: AccessSettings | null;
   access_status: "in_sync" | "differs" | "invalid" | null;
   access_problem: string | null;
+  /** The switch port the trunk is plugged into, on a switch Lanvex reads. */
+  switch: {
+    switch_id: string;
+    switch_name: string;
+    if_index: number;
+    port: string;
+    carried: boolean;
+    vlan_exists: boolean;
+    untagged: number | null;
+    tagged: number[];
+    changes_enabled: boolean;
+  } | null;
 }
 
 export interface ImportReport {
@@ -976,7 +988,9 @@ export interface SwitchChangeOut {
   number: number;
   switch_id: string;
   switch_name: string;
-  if_index: number;
+  kind: "port_vlans" | "vlan" | "description";
+  if_index: number | null;
+  /** What the change is about: a port's name, or "VLAN <id>". Typed to approve it. */
   port: string;
   summary: string;
   status: ChangeStatus;
@@ -989,8 +1003,16 @@ export interface SwitchChangeOut {
   outcome: string | null;
 }
 export interface SwitchChangeDetail extends SwitchChangeOut {
-  request: { untagged: number; tagged: number[] };
-  before: { pvid: number | null; untagged: number[]; tagged: number[] };
+  request: {
+    untagged?: number;
+    tagged?: number[];
+    action?: "create" | "rename" | "delete";
+    vlan?: number;
+    name?: string | null;
+    tagged_names?: string[];
+    description?: string;
+  };
+  before: { pvid?: number | null; untagged?: number[]; tagged?: number[]; exists?: boolean; name?: string; description?: string };
   writes: { text: string; oids: string[] }[];
   warnings: string[];
   log: { at: string; level: "info" | "warning" | "error"; message: string }[];

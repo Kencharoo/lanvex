@@ -111,6 +111,10 @@ class ContextUnavailable(Exception):
     """A per-VLAN community or context (Cisco) did not answer."""
 
 
+class Integer32(int):
+    """An int sent as INTEGER rather than Unsigned32 (RowStatus and other enumerations)."""
+
+
 class SnmpError(Exception):
     """A read that did not work, with the outcome it maps to (ConnectionStatus values)."""
 
@@ -233,13 +237,17 @@ class SnmpSession:
         return {".".join(str(x) for x in name): value(v) for name, v in binds}
 
     async def set(self, *binds: tuple[str, bytes | int]) -> None:
-        """SET in one request: bytes as OCTET STRING (port lists), int as Unsigned32 (VLAN IDs). The
-        switch applies all or none of them."""
+        """SET in one request: bytes as OCTET STRING (port lists, names), Integer32 as INTEGER (row
+        status), other ints as Unsigned32 (VLAN IDs). The switch applies all or none of them."""
         self.requests += 1
         objects = [
             ObjectType(
                 ObjectIdentity(oid),
-                rfc1902.OctetString(v) if isinstance(v, bytes) else rfc1902.Unsigned32(v),
+                rfc1902.OctetString(v)
+                if isinstance(v, bytes)
+                else rfc1902.Integer32(int(v))
+                if isinstance(v, Integer32)
+                else rfc1902.Unsigned32(v),
             )
             for oid, v in binds
         ]

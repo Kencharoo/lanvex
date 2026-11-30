@@ -14,6 +14,7 @@ from lanvex.switches.changes import to_out as change_out
 from lanvex.switches.models import Switch, SwitchChange
 from lanvex.switches.ports import PortLocator
 from lanvex.switches.schemas import (
+    PortDescriptionRequest,
     PortVlanRequest,
     SwitchApprove,
     SwitchChangeDetail,
@@ -26,6 +27,7 @@ from lanvex.switches.schemas import (
     SwitchTestResult,
     SwitchUpdate,
     SwitchWrite,
+    VlanChangeRequest,
 )
 from lanvex.switches.service import SwitchService, to_out
 
@@ -152,7 +154,7 @@ async def delete_switch(
         await db.commit()
 
 
-# ---- changes (port VLANs) ---------------------------------------------------------------------------
+# ---- changes (port VLANs, VLANs, port descriptions) ------------------------------------------------
 
 
 def _changes(request: Request, db: DB, settings: SettingsDep) -> SwitchChangeService:
@@ -212,6 +214,53 @@ async def prepare_port_vlans(
         "switch.change.prepare", "switch", target_id=sw.id, target_repr=sw.name, detail=detail
     ) as t:
         c = await svc.prepare(sw, if_index, body.untagged, body.tagged, user)
+        await db.commit()
+        t.detail.update(change=c.number, summary=c.summary)
+    return _change_detail(svc, c, user)
+
+
+@router.post("/{switch_id}/vlans", response_model=SwitchChangeDetail, status_code=201)
+async def prepare_vlan(
+    switch_id: uuid.UUID,
+    body: VlanChangeRequest,
+    request: Request,
+    db: DB,
+    settings: SettingsDep,
+    user: AdminUser,
+    audit: Audit,
+) -> SwitchChangeDetail:
+    """Prepare creating (named, and tagged on ports), renaming or deleting a VLAN on the switch. Nothing
+    is written until the change is approved."""
+    sw = await _svc(request, db, settings).get(switch_id)
+    svc = _changes(request, db, settings)
+    async with audit.track(
+        "switch.change.prepare", "switch", target_id=sw.id, target_repr=sw.name, detail=body.model_dump()
+    ) as t:
+        c = await svc.prepare_vlan(sw, body.action, body.vlan, body.name, body.tagged, user)
+        await db.commit()
+        t.detail.update(change=c.number, summary=c.summary)
+    return _change_detail(svc, c, user)
+
+
+@router.post("/{switch_id}/ports/{if_index}/description", response_model=SwitchChangeDetail, status_code=201)
+async def prepare_port_description(
+    switch_id: uuid.UUID,
+    if_index: int,
+    body: PortDescriptionRequest,
+    request: Request,
+    db: DB,
+    settings: SettingsDep,
+    user: AdminUser,
+    audit: Audit,
+) -> SwitchChangeDetail:
+    """Prepare a new description for the port (what the switch shows as its name or alias)."""
+    sw = await _svc(request, db, settings).get(switch_id)
+    svc = _changes(request, db, settings)
+    detail = {"if_index": if_index, **body.model_dump()}
+    async with audit.track(
+        "switch.change.prepare", "switch", target_id=sw.id, target_repr=sw.name, detail=detail
+    ) as t:
+        c = await svc.prepare_description(sw, if_index, body.description, user)
         await db.commit()
         t.detail.update(change=c.number, summary=c.summary)
     return _change_detail(svc, c, user)

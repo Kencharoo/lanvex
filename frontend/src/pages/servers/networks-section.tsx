@@ -11,7 +11,7 @@ import { Badge, Notice, Skeleton, type Tone } from "@/components/ui/misc";
 import { api, errorMessage } from "@/lib/api";
 import { fieldError } from "@/lib/hooks";
 import { useNetBoxLabel } from "@/lib/system";
-import type { AccessSettings, ChangeDetail, ImportReport, DhcpStatus, HostFacts, NetworkLease, NetworksView, NetworkStatus, Server, ServerNetwork } from "@/lib/types";
+import type { AccessSettings, ChangeDetail, ImportReport, DhcpStatus, HostFacts, NetworkLease, NetworksView, NetworkStatus, Server, ServerNetwork, SwitchChangeDetail } from "@/lib/types";
 import { absoluteTime, relativeTime } from "@/lib/utils";
 
 const STATUS: Record<NetworkStatus, { tone: Tone; label: string }> = {
@@ -210,6 +210,42 @@ export function NetworksSection({ server: s, facts, isAdmin }: { server: Server;
   );
 }
 
+/** The switch port the trunk is on does not carry the network's VLAN: a switch change can add it. */
+function SwitchGap({ n, isAdmin }: { n: ServerNetwork; isAdmin: boolean }) {
+  const navigate = useNavigate();
+  const sw = n.switch!;
+  const vid = n.vlan_id!;
+  const prepare = useMutation({
+    mutationFn: () =>
+      sw.vlan_exists
+        ? api<SwitchChangeDetail>(`/switches/${sw.switch_id}/ports/${sw.if_index}/vlans`, {
+            method: "POST",
+            body: { untagged: sw.untagged, tagged: [...sw.tagged, vid] },
+          })
+        : api<SwitchChangeDetail>(`/switches/${sw.switch_id}/vlans`, {
+            method: "POST",
+            body: { action: "create", vlan: vid, name: (n.vlan_name ?? n.name).slice(0, 32), tagged: [sw.if_index] },
+          }),
+    onSuccess: (c) => navigate(`/changes/switch/${c.id}`),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const can = isAdmin && sw.changes_enabled && (!sw.vlan_exists || sw.untagged !== null);
+  return (
+    <div className="mt-1 grid max-w-xs gap-1 text-xs text-muted">
+      <span>
+        {sw.vlan_exists ? `${sw.port} on ${sw.switch_name} does not carry VLAN ${vid}.` : `${sw.switch_name} has no VLAN ${vid}.`}
+      </span>
+      {can && (
+        <span>
+          <Button size="sm" variant="secondary" loading={prepare.isPending} onClick={() => prepare.mutate()}>
+            {sw.vlan_exists ? `Add VLAN ${vid} to ${sw.port}…` : `Create VLAN ${vid} on ${sw.switch_name}…`}
+          </Button>
+        </span>
+      )}
+    </div>
+  );
+}
+
 function NetworkRow({
   n,
   open,
@@ -244,6 +280,7 @@ function NetworkRow({
           <span className="block text-xs text-muted">
             VLAN {n.vlan_id ?? "?"}
             {n.vlan_name ? ` (${n.vlan_name})` : ""} on {n.parent ?? "?"}
+            {n.switch && ` · ${n.switch.switch_name} ${n.switch.port}`}
           </span>
         </td>
         <td className="addr px-3 py-2">{n.addresses.join(", ") || <span className="text-faint">—</span>}</td>
@@ -275,6 +312,7 @@ function NetworkRow({
               The server has VLAN {n.on_server.id} on {n.on_server.parent}, <span className="addr">{n.on_server.addresses.join(", ") || "no address"}</span>.
             </p>
           )}
+          {n.switch && !n.switch.carried && <SwitchGap n={n} isAdmin={isAdmin} />}
         </td>
         {isAdmin && (
           <td className="px-3 py-2 text-right">

@@ -21,6 +21,15 @@
   interface's own stanzas, checks the new file with `ifup --no-act`, and applies it with ifdown and
   ifup behind the rollback timer. Bridges and bonds are created with `ip link`, so bridge-utils and
   ifenslave are not needed ([docs/changes.md](docs/changes.md#on-ifupdown-servers)). Needs helper 7.
+- **VLANs and port descriptions on switches**, each as an approved change with a preview, read back and
+  undo: a new VLAN with its name and the ports that carry it tagged (a trunk to a server, an uplink), a
+  VLAN renamed, a VLAN no port carries deleted, a port's description
+  ([docs/switches.md](docs/switches.md#changing-a-switch)). The switch's SNMP user needs write access to
+  `ifAlias` for descriptions.
+- **A server's networks show the switch port their trunk is on** (on a switch Lanvex reads), and when it
+  does not carry the network's VLAN, prepare the switch change that creates the VLAN or adds it tagged.
+  Adding tagged VLANs is allowed on any port that carries VLANs, including uplinks, link aggregations and
+  the port the switch reaches Lanvex through, since it changes nothing those ports carry already.
 - **The manual**, in English and German ([docs/manual](docs/manual/en.md)): installing, first steps,
   documenting the network, servers and their changes, networks on a server, switches, discovery,
   monitoring, sign-in, running Lanvex, troubleshooting. *Manual* in the user menu opens it for the
@@ -48,7 +57,7 @@ Changes on switches and more kinds of server change.
   installation and the switch; uplinks, link aggregations and the port the switch reaches Lanvex
   through are refused. A switch can use separate credentials for changes. Switch changes are listed
   under *Automation* with the server changes and numbered with them
-  ([docs/switches.md](docs/switches.md#changing-a-ports-vlans)).
+  ([docs/switches.md](docs/switches.md#changing-a-switch)).
 - **IPv6 and static routes in server changes**: an interface's IPv6 (automatic, static addresses with
   a gateway, or link-local only) and its static routes (IPv4 or IPv6, through a next hop, with an
   optional metric) can be part of a change, on netplan and NetworkManager servers, previewed,

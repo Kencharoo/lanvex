@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cable, ExternalLink, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Cable, ExternalLink, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import * as React from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
@@ -38,6 +38,7 @@ export function SwitchDetailPage() {
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+  const changeable = isAdmin && !!changes.data?.automation_enabled && !!changes.data.changes_enabled && !changes.data.open;
   const s = q.data;
 
   if (q.error) {
@@ -141,8 +142,8 @@ export function SwitchDetailPage() {
               </ul>
             </Notice>
           )}
-          <PortsSection sw={s} facts={s.facts} changeable={isAdmin && !!changes.data?.automation_enabled && !!changes.data.changes_enabled && !changes.data.open} />
-          <VlansSection facts={s.facts} />
+          <PortsSection sw={s} facts={s.facts} changeable={changeable} />
+          <VlansSection sw={s} facts={s.facts} changeable={changeable} />
         </div>
       )}
 
@@ -224,6 +225,7 @@ function PortsSection({ sw, facts, changeable }: { sw: SwitchDetail; facts: Swit
   const [all, setAll] = React.useState(false);
   const [recordKey, setRecordKey] = React.useState<string | null>(null);
   const [vlanPort, setVlanPort] = React.useState<SwitchPort | null>(null);
+  const [describing, setDescribing] = React.useState<SwitchPort | null>(null);
   const findings = new Map<number, PortFinding>(sw.findings.map((f) => [f.if_index, f]));
   const byIndex = new Map(facts.ports.map((p) => [p.index, p]));
   const rows = facts.ports.filter((p) => all || p.kind === "ethernet" || p.kind === "lag" || findings.has(p.index));
@@ -233,7 +235,14 @@ function PortsSection({ sw, facts, changeable }: { sw: SwitchDetail; facts: Swit
       header: "Port",
       cell: (p) => (
         <span className="grid">
-          <span className="font-medium">{p.name}</span>
+          <span className="inline-flex items-center gap-1 font-medium">
+            {p.name}
+            {changeable && (
+              <Button size="icon-sm" variant="ghost" aria-label={`Change description of ${p.name}`} title="Change description" onClick={() => setDescribing(p)}>
+                <Pencil />
+              </Button>
+            )}
+          </span>
           <span className="text-xs text-muted">
             {[p.alias, p.kind === "lag" ? "Link aggregation" : null, p.lag ? `in ${byIndex.get(p.lag)?.name ?? p.lag}` : null, findings.get(p.index)?.uplink ? "uplink" : null]
               .filter(Boolean)
@@ -324,6 +333,7 @@ function PortsSection({ sw, facts, changeable }: { sw: SwitchDetail; facts: Swit
         refresh={["switches", sw.id]}
       />
       <VlanDialog sw={sw} facts={facts} port={vlanPort} onClose={() => setVlanPort(null)} />
+      <DescriptionDialog sw={sw} port={describing} onClose={() => setDescribing(null)} />
     </Section>
   );
 }
@@ -417,23 +427,181 @@ function vlanSummary(p: SwitchPort): string {
   return parts.join(", ") || (p.pvid ? `PVID ${p.pvid}` : "no VLAN");
 }
 
-function VlansSection({ facts }: { facts: SwitchFacts }) {
-  if (!facts.vlans.length) return null;
-  const count = (vid: number, key: "untagged" | "tagged") => facts.ports.filter((p) => p[key].includes(vid)).length;
+/** Prepares a switch change and opens it, where it is approved. */
+function usePrepare(sw: SwitchDetail, path: string, onDone: () => void) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: object) => api<SwitchChangeDetail>(`/switches/${sw.id}/${path}`, { method: "POST", body }),
+    onSuccess: (c) => {
+      void qc.invalidateQueries({ queryKey: ["switches", sw.id, "changes"] });
+      onDone();
+      navigate(`/changes/switch/${c.id}`);
+    },
+  });
+}
+
+function DescriptionDialog({ sw, port, onClose }: { sw: SwitchDetail; port: SwitchPort | null; onClose: () => void }) {
+  const [text, setText] = React.useState("");
+  const prepare = usePrepare(sw, `ports/${port?.index}/description`, onClose);
+  React.useEffect(() => {
+    if (port) setText(port.alias ?? "");
+    prepare.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [port]);
   return (
-    <Section title="VLANs">
-      <DataTable
-        dense
-        columns={[
-          { key: "id", header: "VLAN", cell: (v) => <span className="tabular-nums font-medium">{v.id}</span> },
-          { key: "name", header: "Name", cell: (v) => v.name ?? <span className="text-faint">—</span> },
-          { key: "untagged", header: "Untagged ports", cell: (v) => <span className="tabular-nums">{count(v.id, "untagged")}</span> },
-          { key: "tagged", header: "Tagged ports", cell: (v) => <span className="tabular-nums">{count(v.id, "tagged")}</span> },
-        ]}
-        rows={facts.vlans}
-        rowKey={(v) => v.id}
-      />
+    <Dialog open={port !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title={port ? `Description of ${port.name}` : "Description"}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            prepare.mutate({ description: text });
+          }}
+        >
+          <DialogBody>
+            <Field label="Description" htmlFor="port-description" error={fieldError(prepare.error, "description")}>
+              <Input id="port-description" value={text} maxLength={64} onChange={(e) => setText(e.target.value)} autoFocus />
+            </Field>
+            {prepare.error && !fieldError(prepare.error, "description") && <Notice tone="danger">{errorMessage(prepare.error)}</Notice>}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={prepare.isPending}>
+              Preview change
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type VlanEdit = { action: "create" } | { action: "rename" | "delete"; vlan: { id: number; name: string | null } };
+
+function VlansSection({ sw, facts, changeable }: { sw: SwitchDetail; facts: SwitchFacts; changeable: boolean }) {
+  const [edit, setEdit] = React.useState<VlanEdit | null>(null);
+  if (!facts.vlans.length && !changeable) return null;
+  const count = (vid: number, key: "untagged" | "tagged") => facts.ports.filter((p) => p[key].includes(vid)).length;
+  const columns: Column<SwitchFacts["vlans"][number]>[] = [
+    { key: "id", header: "VLAN", cell: (v) => <span className="tabular-nums font-medium">{v.id}</span> },
+    { key: "name", header: "Name", cell: (v) => v.name ?? <span className="text-faint">—</span> },
+    { key: "untagged", header: "Untagged ports", cell: (v) => <span className="tabular-nums">{count(v.id, "untagged")}</span> },
+    { key: "tagged", header: "Tagged ports", cell: (v) => <span className="tabular-nums">{count(v.id, "tagged")}</span> },
+  ];
+  if (changeable) {
+    columns.push({
+      key: "actions",
+      header: <span className="sr-only">Actions</span>,
+      headerClassName: "w-10",
+      cell: (v) => (
+        <Menu>
+          <MenuTrigger asChild>
+            <Button size="icon" variant="ghost" aria-label={`Actions for VLAN ${v.id}`}>
+              <MoreHorizontal />
+            </Button>
+          </MenuTrigger>
+          <MenuContent align="end">
+            <MenuItem onSelect={() => setEdit({ action: "rename", vlan: v })}>
+              <Pencil /> Rename…
+            </MenuItem>
+            <MenuItem danger disabled={v.id === 1} onSelect={() => setEdit({ action: "delete", vlan: v })}>
+              <Trash2 /> Delete…
+            </MenuItem>
+          </MenuContent>
+        </Menu>
+      ),
+    });
+  }
+  return (
+    <Section
+      title="VLANs"
+      actions={
+        changeable && (
+          <Button size="sm" variant="secondary" onClick={() => setEdit({ action: "create" })}>
+            <Plus /> Add VLAN
+          </Button>
+        )
+      }
+    >
+      <DataTable dense columns={columns} rows={facts.vlans} rowKey={(v) => v.id} empty={<p className="p-4 text-[13px] text-muted">No VLANs.</p>} />
+      <VlanEditDialog sw={sw} facts={facts} edit={edit} onClose={() => setEdit(null)} />
     </Section>
+  );
+}
+
+function VlanEditDialog({ sw, facts, edit, onClose }: { sw: SwitchDetail; facts: SwitchFacts; edit: VlanEdit | null; onClose: () => void }) {
+  const [id, setId] = React.useState("");
+  const [name, setName] = React.useState("");
+  const [tagged, setTagged] = React.useState<Set<number>>(new Set());
+  const prepare = usePrepare(sw, "vlans", onClose);
+  React.useEffect(() => {
+    setId("");
+    setName(edit && edit.action !== "create" ? (edit.vlan.name ?? "") : "");
+    setTagged(new Set());
+    prepare.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [edit]);
+  const trunks = facts.ports.filter((p) => (p.kind === "ethernet" || p.kind === "lag") && !p.lag && p.bridge_port != null);
+  const title = !edit ? "" : edit.action === "create" ? "Add VLAN" : edit.action === "rename" ? `Rename VLAN ${edit.vlan.id}` : `Delete VLAN ${edit.vlan.id}`;
+  const vlan = edit?.action === "create" ? Number(id) : edit?.vlan.id;
+  const valid = edit?.action !== "create" || (/^\d{1,4}$/.test(id) && Number(id) >= 1 && Number(id) <= 4094);
+  return (
+    <Dialog open={edit !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title={title} description={edit?.action === "delete" ? "Only a VLAN no port carries can be deleted." : undefined}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!edit) return;
+            prepare.mutate({ action: edit.action, vlan, name: edit.action === "delete" ? null : name, tagged: edit.action === "create" ? [...tagged] : [] });
+          }}
+        >
+          <DialogBody>
+            {edit?.action === "create" && (
+              <Field label="VLAN ID" htmlFor="vlan-id" error={fieldError(prepare.error, "vlan")}>
+                <Input id="vlan-id" inputMode="numeric" className="w-32 tabular-nums" value={id} onChange={(e) => setId(e.target.value.trim())} autoFocus />
+              </Field>
+            )}
+            {edit?.action !== "delete" && (
+              <Field label="Name" htmlFor="vlan-name" error={fieldError(prepare.error, "name")}>
+                <Input id="vlan-name" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} autoFocus={edit?.action === "rename"} />
+              </Field>
+            )}
+            {edit?.action === "create" && trunks.length > 0 && (
+              <fieldset className="grid gap-1.5">
+                <legend className="mb-1.5 text-[13px] font-medium">Tagged on</legend>
+                <div className="grid max-h-48 grid-cols-2 gap-x-4 gap-y-1.5 overflow-y-auto sm:grid-cols-3">
+                  {trunks.map((p) => (
+                    <Checkbox
+                      key={p.index}
+                      id={`vlan-tagged-${p.index}`}
+                      label={p.alias ? `${p.name} · ${p.alias}` : p.name}
+                      checked={tagged.has(p.index)}
+                      onChange={(e) => {
+                        const next = new Set(tagged);
+                        if (e.target.checked) next.add(p.index);
+                        else next.delete(p.index);
+                        setTagged(next);
+                      }}
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            )}
+            {prepare.error && !fieldError(prepare.error, "vlan") && !fieldError(prepare.error, "name") && <Notice tone="danger">{errorMessage(prepare.error)}</Notice>}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant={edit?.action === "delete" ? "danger" : "primary"} disabled={!valid} loading={prepare.isPending}>
+              Preview change
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 

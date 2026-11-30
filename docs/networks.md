@@ -126,8 +126,10 @@ back and reloads Kea again.
   server's helper shows as outdated: copy the new file to the server from the server page
   (*Configuration changes*) and run the commands shown there as an administrator of the server, as
   the first time ([changes.md](changes.md#2-on-each-server-install-the-helper)).
-- The switch carries the VLAN to the server: the server's port is a trunk with that VLAN tagged.
-  Lanvex does not configure switches.
+- The switch carries the VLAN to the server: the server's port is a trunk with that VLAN tagged. When
+  the trunk is plugged into a switch Lanvex reads, each network shows that port and whether it carries
+  the VLAN; if not, *Create VLAN … on …* or *Add VLAN … to …* prepares the switch change
+  ([switches.md](switches.md#changing-a-switch)), approved like any other.
 - If dnsmasq already serves other networks on the server (Netzverwaltung's, for example), Lanvex's
   first pool restarts it: their DHCP and DNS pause for a moment, and the preview says so.
 - A firewall Lanvex can use: firewalld, ufw, or the `nft` command (package nftables) for its own

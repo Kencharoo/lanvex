@@ -20,7 +20,8 @@ export function vlansText(untagged: number[], tagged: number[]): string {
   return parts.join(", ") || "no VLAN";
 }
 
-/** A change of a switch port's VLANs: what it writes, its approval, and how it ended. */
+/** A change to a switch (a port's VLANs, a VLAN, a port's description): what it writes, its approval,
+ * and how it ended. */
 export function SwitchChangePage() {
   const { id = "" } = useParams();
   const qc = useQueryClient();
@@ -151,7 +152,7 @@ function Outcome({ change: c }: { change: SwitchChangeDetail }) {
     case "running":
       return <Notice title="Writing" />;
     case "verifying":
-      return <Notice title="Reading the port back" />;
+      return <Notice title="Reading it back" />;
     case "succeeded":
       return <Notice title="Applied and verified">{c.outcome}</Notice>;
     case "rolled_back":
@@ -170,23 +171,42 @@ function Outcome({ change: c }: { change: SwitchChangeDetail }) {
       return <Notice title="Cancelled">{c.outcome}</Notice>;
     case "needs_attention":
       return (
-        <Notice tone="danger" title="Lanvex does not know the port's current state">
+        <Notice tone="danger" title="Lanvex does not know the switch's current state">
           {c.outcome}
         </Notice>
       );
   }
 }
 
-function PortBeforeAfter({ change: c }: { change: SwitchChangeDetail }) {
-  const pending = c.status === "pending_approval";
+function beforeAfter(c: SwitchChangeDetail): [string, React.ReactNode, React.ReactNode, boolean][] {
   const b = c.before;
   const r = c.request;
-  const list = (v: number[]) => (v.length ? v.join(", ") : <span className="text-faint">None</span>);
-  const rows: [string, React.ReactNode, React.ReactNode, boolean][] = [
-    ["Untagged VLAN", list(b.untagged), r.untagged, b.untagged.join() !== String(r.untagged)],
-    ["Tagged VLANs", list(b.tagged), list(r.tagged), b.tagged.join() !== r.tagged.join()],
-    ["PVID", b.pvid ?? <span className="text-faint">—</span>, r.untagged, b.pvid !== r.untagged],
+  const none = (text = "None") => <span className="text-faint">{text}</span>;
+  const list = (v: number[] | string[] = []) => (v.length ? v.join(", ") : none());
+  if (c.kind === "description") {
+    return [["Description", b.description || none("—"), r.description || none("—"), b.description !== r.description]];
+  }
+  if (c.kind === "vlan") {
+    const after = r.action !== "delete";
+    const rows: [string, React.ReactNode, React.ReactNode, boolean][] = [
+      ["On the switch", b.exists ? "Yes" : "No", after ? "Yes" : "No", !!b.exists !== after],
+    ];
+    if (after) rows.push(["Name", b.name || none("—"), r.name || none("—"), (b.name ?? "") !== (r.name ?? "")]);
+    if (r.action === "create") rows.push(["Tagged on", none(), list(r.tagged_names), !!r.tagged_names?.length]);
+    return rows;
+  }
+  const untagged = b.untagged ?? [];
+  const tagged = r.tagged ?? [];
+  return [
+    ["Untagged VLAN", list(untagged), r.untagged, untagged.join() !== String(r.untagged)],
+    ["Tagged VLANs", list(b.tagged), list(tagged), (b.tagged ?? []).join() !== tagged.join()],
+    ["PVID", b.pvid ?? none("—"), r.untagged, b.pvid !== r.untagged],
   ];
+}
+
+function PortBeforeAfter({ change: c }: { change: SwitchChangeDetail }) {
+  const pending = c.status === "pending_approval";
+  const rows = beforeAfter(c);
   return (
     <div className="overflow-x-auto rounded-[var(--radius-panel)] border border-line bg-surface">
       <table className="w-full text-[13px]">

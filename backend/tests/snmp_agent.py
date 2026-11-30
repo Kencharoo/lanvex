@@ -46,6 +46,10 @@ CURRENT = {
 }
 
 
+Q_STATIC = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1)  # dot1qVlanStaticEntry: .1 name … .5 row status
+Q_CURRENT = (1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 2, 1)  # dot1qVlanCurrentEntry, indexed (time mark, VLAN)
+
+
 class Table(instrum.AbstractMibInstrumController):
     """Answers from `table`. SET changes existing objects when `writable`: `refuse` lists OIDs it refuses
     (inconsistentValue), `ignore` OIDs it acknowledges without changing, like a switch that does not
@@ -59,14 +63,46 @@ class Table(instrum.AbstractMibInstrumController):
         self.ignore: set[str] = set()
         self.writes: list[tuple[str, Any]] = []
 
+    def _row(self, vlan: int, status: int) -> None:
+        """dot1qVlanStaticRowStatus: createAndGo (4) adds an empty VLAN, destroy (6) removes it."""
+        static = [Q_STATIC + (c, vlan) for c in (1, 2, 4, 5)]
+        current = [Q_CURRENT + (c, 0, vlan) for c in (3, 4, 5)]
+        exists = Q_STATIC + (2, vlan) in self.table
+        if status in (4, 5):
+            if exists:
+                raise smi_error.InconsistentValueError(name=Q_STATIC + (5, vlan))
+            size = max((len(bytes(v)) for k, v in self.table.items() if k[:-1] == Q_STATIC + (2,)), default=4)
+            for key, value in zip(
+                static + current,
+                ["", bytes(size), bytes(size), 1, vlan, bytes(size), bytes(size)],
+                strict=True,
+            ):
+                self.table[key] = snmp_value(value)
+        elif status == 6:
+            for key in static + current:
+                self.table.pop(key, None)
+        else:
+            raise smi_error.WrongValueError(name=Q_STATIC + (5, vlan))
+        self.oids = sorted(self.table)
+
     def write_variables(self, *binds: Any, **ctx: Any) -> list[Any]:
         if not self.writable:
             raise smi_error.NotWritableError(name=binds[0][0])
+        requested = list(binds)
+        rows = [(tuple(o), v) for o, v in binds if tuple(o)[:-1] == Q_STATIC + (5,)]
+        for oid, _ in binds:
+            if str(oid) in self.refuse:
+                raise smi_error.InconsistentValueError(name=oid)
+        for key, v in rows:  # row status first, as an agent creates the row before setting its columns
+            self.writes.append((".".join(map(str, key)), v))
+            if not isinstance(v, rfc1902.Integer32):
+                raise smi_error.WrongTypeError(name=key)
+            if ".".join(map(str, key)) not in self.ignore:
+                self._row(key[-1], int(v))
+        binds = tuple((o, v) for o, v in binds if tuple(o)[:-1] != Q_STATIC + (5,))
         for oid, _ in binds:
             if tuple(oid) not in self.table:
                 raise smi_error.NotWritableError(name=oid)
-            if str(oid) in self.refuse:
-                raise smi_error.InconsistentValueError(name=oid)
         for oid, v in binds:
             self.writes.append((str(oid), v))
             if str(oid) not in self.ignore:
@@ -75,7 +111,7 @@ class Table(instrum.AbstractMibInstrumController):
                 key = tuple(oid)
                 if key[:-1] in CURRENT and CURRENT[key[:-1]] + (0, key[-1]) in self.table:
                     self.table[CURRENT[key[:-1]] + (0, key[-1])] = v
-        return list(binds)
+        return requested
 
     def __getitem__(self, oid: str) -> Any:
         return self.table[tuple(int(x) for x in oid.split("."))]

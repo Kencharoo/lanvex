@@ -23,10 +23,10 @@ async function changeVlans(page: Page, untagged: string, tagged: Record<string, 
   await dialog.getByRole("button", { name: "Preview change" }).click();
 }
 
-async function approve(page: Page) {
+async function approve(page: Page, target = "Gi1/0/2") {
   await page.getByRole("button", { name: "Approve and apply" }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Type Gi1/0/2 to approve").fill("Gi1/0/2");
+  await dialog.getByLabel(`Type ${target} to approve`).fill(target);
   await dialog.getByRole("button", { name: "Approve and apply" }).click();
 }
 
@@ -68,8 +68,39 @@ test("changing a switch port's VLANs as an approved change", async ({ page }) =>
   await approve(page);
   await expect(page.getByText("Gi1/0/2 is untagged 10, read back from the switch.").first()).toBeVisible({ timeout: 15_000 });
 
+  // A VLAN created and deleted again, and a port's description, each as an approved change.
+  await page.getByRole("link", { name: "Open switch" }).click();
+  await page.getByRole("button", { name: "Add VLAN" }).click();
+  const add50 = page.getByRole("dialog", { name: "Add VLAN" });
+  await add50.getByLabel("VLAN ID").fill("50");
+  await add50.getByLabel("Name").fill("guests");
+  await add50.getByRole("button", { name: "Preview change" }).click();
+  await expect(page.getByRole("heading", { name: /Change #\d+: VLAN 50 on/ })).toBeVisible();
+  await expect(page.getByText("Create VLAN 50", { exact: true })).toBeVisible();
+  await approve(page, "VLAN 50");
+  await expect(page.getByText("VLAN 50 created, read back from the switch.").first()).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("link", { name: "Open switch" }).click();
+  await expect(page.getByRole("row", { name: /^50 guests/ })).toBeVisible();
+  await page.getByRole("button", { name: "Actions for VLAN 50" }).click();
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  await page.getByRole("dialog", { name: "Delete VLAN 50" }).getByRole("button", { name: "Preview change" }).click();
+  await approve(page, "VLAN 50");
+  await expect(page.getByText("VLAN 50 deleted, read back from the switch.").first()).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole("link", { name: "Open switch" }).click();
+  await expect(page.getByRole("row", { name: /^50 guests/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Change description of Gi1/0/3" }).click();
+  const describe = page.getByRole("dialog", { name: "Description of Gi1/0/3" });
+  await describe.getByLabel("Description").fill("printer, room 12");
+  await describe.getByRole("button", { name: "Preview change" }).click();
+  await approve(page, "Gi1/0/3");
+  await expect(page.getByText("Gi1/0/3's description is printer, room 12, read back from the switch.").first()).toBeVisible({
+    timeout: 15_000,
+  });
+
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Automation" }).click();
   await expect(page.getByRole("row", { name: new RegExp(`${name} · Gi1/0/2`) })).toHaveCount(2);
+  await expect(page.getByRole("row", { name: new RegExp(`${name} · VLAN 50`) })).toHaveCount(2);
 
   await page.goto("/switches");
   await page.getByRole("row", { name: new RegExp(name) }).click();

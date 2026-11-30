@@ -303,7 +303,8 @@ Trunk zum Switch, eine Adresse darin, DHCP für die Geräte und Regeln, was sie 
 | **Netzverwaltung** | *Import from Netzverwaltung* dokumentiert ihre Netze in Lanvex Core; *Prepare takeover* ersetzt sie in einer Änderung, und ein Rollback stellt sie genau so wieder her, wie sie war |
 
 **Der Server braucht** NetworkManager, netplan oder ifupdown auf dem Trunk, den dnsmasq-Dienst (oder
-Kea, einmal eingerichtet), und der Switch muss das VLAN zum Port des Servers führen. Lanvex schreibt
+Kea, einmal eingerichtet), und der Switch muss das VLAN zum Port des Servers führen. Liest Lanvex diesen
+Switch, zeigt das Netz, ob der Port das VLAN führt, und bietet die Switch-Änderung an, die es hinzufügt. Lanvex schreibt
 nur eigene Dateien und rührt Schnittstellen, Zonen oder dnsmasq-Dateien anderer Werkzeuge nie an.
 
 Referenz: [networks.md](../networks.md).
@@ -327,13 +328,15 @@ der MAC-Adresse). Jeder Port wird mit dem dokumentierten Kabel verglichen: *Docu
 cable*, *No cable recorded* (*Record cable…* legt es nach einer Vorschau an), *Unknown device*,
 *Several devices*.
 
-**Die VLANs eines Ports ändern** (ungetaggtes VLAN und getaggte VLANs) braucht
-`LANVEX_AUTOMATION_ENABLED=true`, *Allow VLAN changes from Lanvex* am Switch und SNMP-Schreibzugriff
-auf die Q-BRIDGE-MIB. Lanvex zeigt die SET-Anfragen in Reihenfolge, lässt Sie den Portnamen eintippen,
-prüft, dass sich der Port nicht geändert hat, schreibt Schritt für Schritt, liest den Port zurück und
-nimmt die geschriebenen Schritte zurück, wenn der Switch einen ablehnt. Uplinks, Link-Aggregationen und
-der Port, über den der Switch Lanvex erreicht, werden nie geändert. Lanvex speichert die Konfiguration
-des Switches nicht: Speichern Sie sie am Switch, wenn sie einen Neustart überdauern soll.
+**Einen Switch ändern** braucht `LANVEX_AUTOMATION_ENABLED=true`, *Allow VLAN changes from Lanvex* am
+Switch und SNMP-Schreibzugriff. Lanvex setzt die VLANs eines Ports (ungetaggt und getaggt), legt ein VLAN
+mit Namen und den Ports an, die es getaggt führen (*VLANs, Add VLAN*), benennt ein VLAN um, löscht eines,
+das kein Port mehr führt, und setzt die Beschreibung eines Ports. Es zeigt die SET-Anfragen in
+Reihenfolge, lässt Sie den Portnamen (oder `VLAN 50`) eintippen, prüft, dass sich am Switch nichts
+geändert hat, schreibt Schritt für Schritt, liest das Ergebnis zurück und nimmt die geschriebenen
+Schritte zurück, wenn der Switch einen ablehnt. Die VLANs eines Ports werden an Uplinks,
+Link-Aggregationen und dem Port, über den der Switch Lanvex erreicht, nie geändert. Lanvex speichert die
+Konfiguration des Switches nicht: Speichern Sie sie am Switch, wenn sie einen Neustart überdauern soll.
 
 Referenz: [switches.md](../switches.md).
 

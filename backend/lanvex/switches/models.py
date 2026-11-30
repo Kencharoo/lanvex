@@ -119,7 +119,8 @@ class SwitchMac(Base):
 
 
 class SwitchChange(TimestampMixin, Base):
-    """A change to one switch port's VLANs, from preparation to its verified outcome. Statuses are those of
+    """A change to a switch, from preparation to its verified outcome: a port's VLANs (kind port_vlans), a
+    VLAN created, renamed or deleted (vlan), or a port's description (description). Statuses are those of
     server changes (changes/models.py ChangeStatus)."""
 
     __tablename__ = "switch_changes"
@@ -143,7 +144,9 @@ class SwitchChange(TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("switches.id", ondelete="CASCADE"), nullable=False
     )
     switch_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    if_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), server_default="port_vlans", nullable=False)
+    if_index: Mapped[int | None] = mapped_column(Integer)  # the port; none for a VLAN change
+    # What the change is about, typed to approve it: the port's name, or "VLAN <id>".
     port: Mapped[str] = mapped_column(String(64), nullable=False)
     summary: Mapped[str] = mapped_column(String(500), nullable=False)
     request: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)  # {"untagged", "tagged"}

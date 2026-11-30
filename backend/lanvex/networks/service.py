@@ -44,6 +44,7 @@ from lanvex.networks.schemas import (
     OnServer,
     Pool,
     ServerNetwork,
+    SwitchCarry,
     check_pool,
 )
 from lanvex.servers.models import Server
@@ -542,6 +543,8 @@ class NetworksService:
                 access=AccessSpec(rules=rules),
                 takeover=takeover,  # type: ignore[arg-type]
             )
+        if facts is not None:
+            await self._switch_ports(networks, present)
         return NetworksView(
             linked=True,
             supported=supported,
@@ -553,6 +556,37 @@ class NetworksService:
             missing_fields=missing_fields,
             other_leases=[self._lease(lz, fixed_macs) for lz in leases if lz.ip not in claimed],
         )
+
+    async def _switch_ports(self, networks: list[ServerNetwork], present: dict[str, Any]) -> None:
+        """For each network, the switch port its trunk is plugged into (where a switch Lanvex reads
+        learned the trunk's MAC address), and whether that port carries the VLAN."""
+        from lanvex.switches.ports import port_map
+
+        wanted = [n for n in networks if n.vlan_id and n.parent and n.status not in ("removed", "protected")]
+        if not wanted:
+            return
+        pm = await port_map(self.servers.db)
+        for n in wanted:
+            trunk = present.get(n.parent or "")
+            m = pm.placed.get((trunk.mac or "").lower()) if trunk is not None else None
+            if m is None or m.switch_id not in pm.facts:
+                continue
+            f = pm.facts[m.switch_id]
+            port = f.port(m.if_index)
+            if port is None:
+                continue
+            vid = n.vlan_id or 0
+            n.switch = SwitchCarry(
+                switch_id=m.switch_id,
+                switch_name=pm.switches[m.switch_id].name,
+                if_index=port.index,
+                port=port.name,
+                carried=vid in port.untagged or vid in port.tagged,
+                vlan_exists=any(v.id == vid for v in f.vlans),
+                untagged=port.untagged[0] if port.untagged else port.pvid,
+                tagged=sorted(port.tagged),
+                changes_enabled=pm.switches[m.switch_id].changes_enabled,
+            )
 
     def _status(
         self,

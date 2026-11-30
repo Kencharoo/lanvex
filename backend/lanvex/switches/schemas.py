@@ -108,13 +108,37 @@ class PortVlanRequest(ApiModel):
     tagged: list[VlanId] = Field(default_factory=list, max_length=4094)
 
 
+def _printable(v: object) -> object:
+    if isinstance(v, str):
+        v = v.strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+            raise ValueError("Use letters, digits, spaces and punctuation only.")
+    return v
+
+
+class VlanChangeRequest(ApiModel):
+    action: Literal["create", "rename", "delete"]
+    vlan: VlanId
+    name: str | None = Field(default=None, max_length=32)  # dot1qVlanStaticName
+    tagged: list[int] = Field(default_factory=list, max_length=512)  # ifIndex of the ports, for create
+
+    _name = field_validator("name", mode="before")(lambda cls, v: _printable(v))
+
+
+class PortDescriptionRequest(ApiModel):
+    description: str = Field(max_length=64)  # ifAlias
+
+    _description = field_validator("description", mode="before")(lambda cls, v: _printable(v))
+
+
 class SwitchChangeOut(ApiModel):
     id: uuid.UUID
     number: int
     switch_id: uuid.UUID
     switch_name: str
-    if_index: int
-    port: str
+    kind: Literal["port_vlans", "vlan", "description"] = "port_vlans"
+    if_index: int | None
+    port: str  # what the change is about: a port's name, or "VLAN <id>"
     summary: str
     status: str  # changes/models.py ChangeStatus
     requested_by: str
