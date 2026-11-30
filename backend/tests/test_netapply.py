@@ -7,6 +7,7 @@ The lab tests (test_changes_lab.py) run the same helper for real on netplan and 
 import difflib
 import json
 import os
+import subprocess
 
 import pytest
 import yaml
@@ -961,6 +962,23 @@ def test_dns_filter_rules_and_files():
     assert "except-interface" not in h.render_dnsmasq(pools, True, True)
 
 
+def test_a_dns_server_on_every_address_is_found(monkeypatch):  # type: ignore[no-untyped-def]
+    lines = [
+        'UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=5,fd=13))',
+        'UNCONN 0 0 192.168.50.1:53 0.0.0.0:* users:(("named",pid=6,fd=20))',
+        'UNCONN 0 0 [::]:53 [::]:* users:(("named",pid=6,fd=21))',
+    ]
+    out = {"text": "\n".join(lines)}
+    monkeypatch.setattr(
+        h, "run", lambda argv, timeout=60, check=False: subprocess.CompletedProcess(argv, 0, out["text"], "")
+    )
+    assert h.dns_wildcard_listener() is None  # single addresses leave the filters' free
+    out["text"] += '\nUNCONN 0 0 0.0.0.0:53 0.0.0.0:* users:(("dnsmasq",pid=7,fd=4))'
+    assert h.dns_wildcard_listener() == "dnsmasq"
+    out["text"] = "UNCONN 0 0 *:53 *:*"
+    assert h.dns_wildcard_listener() == "A program"
+
+
 def test_taking_over_netzverwaltung_needs_all_its_networks_and_no_policy_naming_its_zones(
     tmp_path, monkeypatch
 ):  # type: ignore[no-untyped-def]
@@ -1467,4 +1485,7 @@ def test_kea_networks():
     assert h.kea_subnet_id("vlan50") == h.kea_subnet_id("vlan50") >= 2**30  # stable, far from 1, 2, 3…
     assert h.kea_subnet_id("vlan50") != h.kea_subnet_id("vlan60")
     assert h.kea_pools(h.render_kea([pool])) == {"vlan50"} and h.kea_pools("[]\n") == set()
+    # A DNS filter on the network: devices ask it instead.
+    filtered = json.loads(h.render_kea([pool], {"vlan50": "10.99.53.1"}))[0]["subnet4"][0]["option-data"]
+    assert filtered[1] == {"name": "domain-name-servers", "data": "10.99.53.1"}
     assert [h.lease_seconds(x) for x in ("30m", "2d", "infinite")] == [1800, 172800, 4294967295]

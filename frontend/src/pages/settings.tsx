@@ -16,6 +16,7 @@ import { fieldError } from "@/lib/hooks";
 import type { NetBoxStatus, Role, User } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
 import { useNetBoxLabel } from "@/lib/system";
+import { BlockListsSection } from "@/pages/settings-dns";
 import { MonitoringSection } from "@/pages/settings-monitoring";
 
 export function SettingsPage() {
@@ -38,6 +39,11 @@ export function SettingsPage() {
         {isAdmin && (
           <div id="monitoring" className="scroll-mt-6">
             <MonitoringSection />
+          </div>
+        )}
+        {isAdmin && (
+          <div id="dns-block-lists" className="scroll-mt-6">
+            <BlockListsSection />
           </div>
         )}
       </div>

@@ -16,6 +16,8 @@ import re
 from typing import Any
 
 from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from lanvex.changes.schemas import (
     AccessRule,
@@ -34,6 +36,7 @@ from lanvex.core.errors import Conflict, LanvexError, NotFound, ValidationFailed
 from lanvex.integrations.linux.facts import HostFacts
 from lanvex.ipam.prefixes import GATEWAY_TAG_SLUG
 from lanvex.netbox.client import NetBoxClient
+from lanvex.networks.models import DnsBlockList
 from lanvex.networks.schemas import (
     FixedAddress,
     FixedIn,
@@ -55,6 +58,8 @@ MAC_FIELD = "mac_address"
 LEASE_FIELD = "dhcp_lease_time"
 ACCESS_FIELD = "lanvex_access"
 DEFAULT_LEASE = "12h"
+MAX_BLOCKED = 5000  # domains per DNS filter, its lists' included
+DNS_FILTER_NET = ipaddress.ip_network("10.99.53.0/24")  # the helper's DNS_NET
 INTERFACES, IPS, RANGES, PREFIXES, VLANS = (
     "dcim/interfaces/",
     "ipam/ip-addresses/",
@@ -128,6 +133,40 @@ def _documented_access(iface: dict[str, Any]) -> tuple[AccessSettings | None, st
         return None, f"The access rules documented for {iface['name']} cannot be used: {first['msg']}"
 
 
+def _in_filter_net(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(address) in DNS_FILTER_NET
+    except ValueError:
+        return False
+
+
+async def load_block_lists(db: AsyncSession) -> dict[str, list[str]]:
+    """Lanvex's DNS block lists: name -> domains."""
+    rows = (await db.execute(select(DnsBlockList.name, DnsBlockList.domains))).all()
+    return {name: list(domains) for name, domains in rows}
+
+
+def resolve_lists(a: AccessSettings, block_lists: dict[str, list[str]]) -> tuple[AccessSettings, str | None]:
+    """The access rules as a server gets them: the named block lists' domains in the DNS filter.
+    (rules, problem): with a problem, the rules cannot be used."""
+    f = a.dns_filter
+    if f is None or not f.lists:
+        return a, None
+    by_lower = {n.lower(): d for n, d in block_lists.items()}
+    unknown = [n for n in f.lists if n.lower() not in by_lower]
+    if unknown:
+        return a, (
+            f"Block list{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} "
+            f"{'do' if len(unknown) > 1 else 'does'} not exist."
+        )
+    block = set(f.block)
+    for n in f.lists:
+        block.update(by_lower[n.lower()])
+    if len(block) > MAX_BLOCKED:
+        return a, f"The DNS filter blocks {len(block)} domains with its lists; at most {MAX_BLOCKED}."
+    return a.model_copy(update={"dns_filter": DnsFilter(block=sorted(block), allow=f.allow)}), None
+
+
 TAKEOVER_LABEL = {"netzverwaltung": "Netzverwaltung"}
 # Netzverwaltung's firewalld services, as ports (DHCP and DNS are always allowed).
 NV_SERVICES = {
@@ -162,9 +201,13 @@ def _policy_rules(xml: str) -> list[dict[str, Any]]:
 
 
 def nv_access(
-    v: dict[str, Any], vlans: dict[str, dict[str, Any]], policies: dict[str, str]
+    v: dict[str, Any],
+    vlans: dict[str, dict[str, Any]],
+    policies: dict[str, str],
+    block_lists: dict[str, list[str]] | None = None,
 ) -> tuple[AccessSettings, list[str]]:
-    """A Netzverwaltung network's access rules in Lanvex's terms, and what did not carry over."""
+    """A Netzverwaltung network's access rules in Lanvex's terms, and what did not carry over.
+    block_lists: Lanvex's block lists; Netzverwaltung's list names refer to those of the same name."""
     name, a, notes = v["name"], v.get("access") or {}, []
     dests: dict[str, list[str]] = {}
     if a.get("haupt_lan"):
@@ -210,10 +253,18 @@ def nv_access(
     f = v.get("dns_filter") or {}
     dns_filter = None
     if f.get("enabled"):
-        dns_filter = DnsFilter(block=f.get("block") or [], allow=f.get("allow") or [])
-        if f.get("lists"):
+        known = {n.lower(): n for n in block_lists or {}}
+        names = [str(x) for x in f.get("lists") or []]
+        unknown = [x for x in names if x.lower() not in known]
+        dns_filter = DnsFilter(
+            lists=[known[x.lower()] for x in names if x.lower() in known],
+            block=f.get("block") or [],
+            allow=f.get("allow") or [],
+        )
+        if unknown:
             notes.append(
-                f"Block lists by name ({', '.join(f['lists'])}) are not taken over; add their domains."
+                f"Block list{'s' if len(unknown) > 1 else ''} {', '.join(unknown)} not taken over: Lanvex has no "
+                "list of that name."
             )
     access = AccessSettings(
         internet=bool(a.get("internet")),
@@ -354,6 +405,7 @@ class NetworksService:
         if documented and ACCESS_FIELD not in (documented[0].get("custom_fields") or {}):
             missing_fields.append(f"{ACCESS_FIELD} (on interfaces)")
         applied = {r["interface"]: _access(r) for r in (facts.lanvex_access if facts is not None else [])}
+        block_lists = await load_block_lists(self.servers.db)
 
         ours = {}
         present = {}
@@ -418,6 +470,12 @@ class NetworksService:
             status, note = self._status(s, name, i, vid, addresses, facts, ours, on_server)
             spec_pool = None
             access, problem = _documented_access(i)
+            resolved = None
+            if access is not None:
+                resolved, problem = resolve_lists(access, block_lists)
+                if problem:
+                    resolved = None
+            filtered = False
             if status in ("protected", "incomplete"):
                 keep_as_is(name)
             if status == "foreign" and takeover:
@@ -427,8 +485,8 @@ class NetworksService:
                 )
             if status in ("in_sync", "missing", "differs"):
                 vlans.append(VlanSpec(name=name, parent=i["parent"]["name"], id=vid, addresses=addresses))  # type: ignore[arg-type]
-                # Unreadable documentation: the rules stay as the server has them until it is fixed.
-                wanted = access if access is not None else applied.get(name)
+                # Unusable documentation: the rules stay as the server has them until it is fixed.
+                wanted = resolved if resolved is not None else applied.get(name)
                 if wanted is not None and wanted.dns_filter is not None and pool is None:
                     problem = (
                         problem
@@ -437,6 +495,7 @@ class NetworksService:
                     wanted = wanted.model_copy(update={"dns_filter": None})
                 if wanted is not None and not wanted.is_default:
                     rules.append(AccessRule(interface=name, **wanted.model_dump()))
+                filtered = wanted is not None and wanted.dns_filter is not None
                 if pool is not None:
                     own = _host(addresses[0])
                     spec_pool = DhcpPool(
@@ -466,7 +525,7 @@ class NetworksService:
                     pool=pool,
                     fixed=mine,
                     dhcp=(
-                        self._dhcp_status(spec_pool, served.get(name), facts)
+                        self._dhcp_status(spec_pool, served.get(name), facts, filtered)
                         if status in ("in_sync", "missing", "differs")
                         else None
                     ),
@@ -477,7 +536,7 @@ class NetworksService:
                         "invalid"
                         if problem
                         else (
-                            ("in_sync" if (applied.get(name) or AccessSettings()) == access else "differs")
+                            ("in_sync" if (applied.get(name) or AccessSettings()) == resolved else "differs")
                             if status in ("in_sync", "differs")
                             else None
                         )
@@ -620,22 +679,31 @@ class NetworksService:
         have = (on_server.parent, on_server.id, sorted(on_server.addresses))
         return ("in_sync", None) if want == have else ("differs", None)
 
-    def _dhcp_status(self, want: DhcpPool | None, have: Any, facts: HostFacts | None) -> str | None:
+    def _dhcp_status(
+        self, want: DhcpPool | None, have: Any, facts: HostFacts | None, filtered: bool = False
+    ) -> str | None:
+        """filtered: devices get the network's DNS filter as their DNS server (an address in
+        10.99.53.0/24, which the helper picks) instead of the pool's."""
         if facts is None or facts.dhcp is None:
             return None
         if want is None:
             return "removed" if have is not None else "none"
         if have is None:
             return "missing"
-        same = (have.start, have.end, have.lease, have.router, list(have.dns)) == (
+        if filtered:
+            dns_ok = len(have.dns) == 1 and _in_filter_net(have.dns[0])
+        else:
+            dns_ok = list(have.dns) == want.dns
+        settings_ok = (have.start, have.end, have.lease, have.router) == (
             want.start,
             want.end,
             want.lease,
             want.router,
-            want.dns,
-        ) and {(r.mac, r.ip, r.name or "") for r in have.reservations} == {
+        )
+        fixed_ok = {(r.mac, r.ip, r.name or "") for r in have.reservations} == {
             (r.mac, r.ip, r.name) for r in want.reservations
         }
+        same = dns_ok and settings_ok and fixed_ok
         return "in_sync" if same else "differs"
 
     @staticmethod
@@ -889,6 +957,16 @@ class NetworksService:
                 f"A DNS filter on {name} needs a DHCP pool there: devices learn the filter as their DNS server from it.",
                 fields={"dns_filter": ["Needs a DHCP pool."]},
             )
+        block_lists = await load_block_lists(self.servers.db)
+        _, problem = resolve_lists(body, block_lists)
+        if problem:
+            raise ValidationFailed(problem, fields={"dns_filter": [problem]})
+        if body.dns_filter is not None and body.dns_filter.lists:  # the lists' own spelling
+            by_lower = {n.lower(): n for n in block_lists}
+            f = body.dns_filter.model_copy(
+                update={"lists": [by_lower[n.lower()] for n in body.dns_filter.lists]}
+            )
+            body = body.model_copy(update={"dns_filter": f})
         own = ipaddress.ip_network(n.network)
         for d in body.destinations:
             if ipaddress.ip_network(d.network).overlaps(own):
@@ -913,6 +991,7 @@ class NetworksService:
         self._device(s)
         vlans = {v["name"]: v for v in found.get("vlans") or [] if isinstance(v, dict) and v.get("name")}
         documented = {n.name: n for n in (await self.view(s)).networks if n.netbox_interface_id}
+        block_lists = await load_block_lists(self.servers.db)
         report: list[ImportedNetwork] = []
         for name, v in vlans.items():
             dhcp = v.get("dhcp") or {}
@@ -979,7 +1058,7 @@ class NetworksService:
                 except (LanvexError, ValidationError, ValueError, KeyError) as e:
                     notes.append(f"Fixed address {ip}: {getattr(e, 'message', str(e))}")
             try:
-                access, more = nv_access(v, vlans, found.get("policies") or {})
+                access, more = nv_access(v, vlans, found.get("policies") or {}, block_lists)
                 notes += more
                 if access.is_default:
                     pass

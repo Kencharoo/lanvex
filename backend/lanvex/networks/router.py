@@ -3,13 +3,23 @@ from typing import Literal
 
 from fastapi import APIRouter, Request, status
 from pydantic import Field, model_validator
+from sqlalchemy import func, select
 
 from lanvex.changes.schemas import LEASE_RE, AccessSettings, ChangeDetail
 from lanvex.changes.service import ChangeService, to_detail
-from lanvex.core.errors import Conflict, ValidationFailed
+from lanvex.core.errors import Conflict, NotFound, ValidationFailed
 from lanvex.deps import DB, AdminUser, Audit, CurrentUser, SettingsDep
 from lanvex.netbox.client import NetBoxClient
-from lanvex.networks.schemas import FixedIn, ImportReport, NetworksView, NewNetwork
+from lanvex.networks.models import DnsBlockList
+from lanvex.networks.schemas import (
+    BlockListEdit,
+    BlockListIn,
+    BlockListOut,
+    FixedIn,
+    ImportReport,
+    NetworksView,
+    NewNetwork,
+)
 from lanvex.networks.service import DEFAULT_LEASE, NetworksService, takeover_gaps
 from lanvex.schemas import ApiModel
 from lanvex.servers.service import ServerService
@@ -253,3 +263,62 @@ async def prepare_networks_change(
         t.target_repr = f"#{c.number} {s.name} networks"
         t.detail["summary"] = c.summary
     return to_detail(c, user, settings)
+
+
+# ---- DNS block lists ----------------------------------------------------------------------------------
+
+
+async def _block_list(db: DB, list_id: uuid.UUID) -> DnsBlockList:
+    b = await db.get(DnsBlockList, list_id)
+    if b is None:
+        raise NotFound("Block list not found.")
+    return b
+
+
+@router.get("/dns-block-lists", response_model=list[BlockListOut])
+async def list_block_lists(db: DB, _: CurrentUser) -> list[BlockListOut]:
+    rows = (await db.execute(select(DnsBlockList).order_by(func.lower(DnsBlockList.name)))).scalars()
+    return [BlockListOut.model_validate(b) for b in rows]
+
+
+@router.post("/dns-block-lists", response_model=BlockListOut, status_code=status.HTTP_201_CREATED)
+async def add_block_list(body: BlockListIn, db: DB, user: AdminUser, audit: Audit) -> BlockListOut:
+    taken = await db.scalar(select(DnsBlockList.id).where(func.lower(DnsBlockList.name) == body.name.lower()))
+    if taken is not None:
+        raise ValidationFailed(f"A block list named {body.name} exists.", fields={"name": ["Taken."]})
+    async with audit.track("dns.block_list.add", "dns_block_list", target_repr=body.name) as t:
+        b = DnsBlockList(
+            name=body.name, description=body.description, domains=body.domains, updated_by=user.username
+        )
+        db.add(b)
+        await db.commit()
+        t.target_id, t.detail = b.id, {"domains": len(b.domains)}
+    return BlockListOut.model_validate(b)
+
+
+@router.put("/dns-block-lists/{list_id}", response_model=BlockListOut)
+async def edit_block_list(
+    list_id: uuid.UUID, body: BlockListEdit, db: DB, user: AdminUser, audit: Audit
+) -> BlockListOut:
+    """Networks whose DNS filter uses the list show as differing from their servers until the next change."""
+    b = await _block_list(db, list_id)
+    async with audit.track("dns.block_list.edit", "dns_block_list", target_id=b.id, target_repr=b.name) as t:
+        before = set(b.domains)
+        b.description, b.domains, b.updated_by = body.description, body.domains, user.username
+        await db.commit()
+        t.detail = {
+            "added": sorted(set(body.domains) - before)[:200],
+            "removed": sorted(before - set(body.domains))[:200],
+            "domains": len(body.domains),
+        }
+    return BlockListOut.model_validate(b)
+
+
+@router.delete("/dns-block-lists/{list_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_block_list(list_id: uuid.UUID, db: DB, _: AdminUser, audit: Audit) -> None:
+    """Networks that still name the list keep their servers' current filter until it is taken out of
+    their access rules (shown as unusable rules)."""
+    b = await _block_list(db, list_id)
+    async with audit.track("dns.block_list.delete", "dns_block_list", target_id=b.id, target_repr=b.name):
+        await db.delete(b)
+        await db.commit()

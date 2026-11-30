@@ -30,6 +30,14 @@
   does not carry the network's VLAN, prepare the switch change that creates the VLAN or adds it tagged.
   Adding tagged VLANs is allowed on any port that carries VLANs, including uplinks, link aggregations and
   the port the switch reaches Lanvex through, since it changes nothing those ports carry already.
+- **DNS block lists by name**: *Settings, DNS block lists* keeps named lists of domains (pasted, or
+  loaded from a hosts file, an Adblock list or a plain list), and a network's DNS filter blocks them by
+  name next to its own domains. A changed list shows as a difference on every server whose networks use
+  it, until the next change. Netzverwaltung's list names are taken over where Lanvex has a list of that
+  name ([docs/networks.md](docs/networks.md#block-lists)).
+- **DNS filters next to Kea**: Kea hands out the filter's address, and the filter passes on what it does
+  not block to the DNS server on the server's address. Needs helper 8.
+- A network with a DNS filter no longer shows its DHCP pool as differing from the server.
 - **The manual**, in English and German ([docs/manual](docs/manual/en.md)): installing, first steps,
   documenting the network, servers and their changes, networks on a server, switches, discovery,
   monitoring, sign-in, running Lanvex, troubleshooting. *Manual* in the user menu opens it for the

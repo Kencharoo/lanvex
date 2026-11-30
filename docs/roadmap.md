@@ -112,8 +112,8 @@ Done: on Fedora (firewalld), Ubuntu (Lanvex's table, and ufw) and Debian, on eve
 address, access rule and DNS filter it had. Built and verified in the lab against a stand-in of
 Netzverwaltung on Fedora; the last step is the takeover on KlassenServer itself.
 
-Not taken over: Netzverwaltung's block lists by name (its model has them, its interface does not; the
-import report names any it finds, so their domains can be added).
+Netzverwaltung's block lists by name (its model has them, its interface does not) are taken over since
+1.4 where Lanvex has a list of the same name; the import report names the others.
 
 ### 1.1: Monitoring and lanvexctl (released 2026-11-17)
 

@@ -424,10 +424,24 @@ def check_domains(v: list[str]) -> list[str]:
     return sorted(out)
 
 
-class DnsFilter(ApiModel):
-    """Names devices on the network cannot look up: each domain with every name below it, except the
-    exceptions."""
+BLOCK_LIST_NAME_RE = re.compile(r"^[^\W_][\w .()&+'-]{0,63}$")
 
+
+def check_list_names(v: list[str]) -> list[str]:
+    out: dict[str, str] = {}
+    for n in v:
+        name = " ".join(n.split())
+        if not BLOCK_LIST_NAME_RE.match(name):
+            raise ValueError(f"{n!r} is not a block list name.")
+        out.setdefault(name.lower(), name)
+    return sorted(out.values(), key=str.lower)
+
+
+class DnsFilter(ApiModel):
+    """Names devices on the network cannot look up: each domain with every name below it (from the named
+    block lists, and its own), except the exceptions."""
+
+    lists: list[str] = Field(default_factory=list, max_length=32)
     block: list[str] = Field(default_factory=list, max_length=5000)
     allow: list[str] = Field(default_factory=list, max_length=1000)
 
@@ -435,6 +449,11 @@ class DnsFilter(ApiModel):
     @classmethod
     def _domains(cls, v: list[str]) -> list[str]:
         return check_domains(v)
+
+    @field_validator("lists")
+    @classmethod
+    def _lists(cls, v: list[str]) -> list[str]:
+        return check_list_names(v)
 
 
 class AccessSettings(ApiModel):
@@ -524,6 +543,11 @@ class NetworksRequest(ApiModel):
             for d in r.destinations:
                 if ipaddress.ip_network(d.network).overlaps(own):
                     raise ValueError(f"{r.interface}: {d.network} is that network itself.")
+            if r.dns_filter is not None and r.dns_filter.lists:
+                raise ValueError(
+                    f"{r.interface}: a server gets the block lists' domains, not their names. Prepare the "
+                    "change from the server's networks."
+                )
             if (
                 r.dns_filter is not None
                 and self.dhcp is not None

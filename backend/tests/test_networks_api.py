@@ -519,6 +519,7 @@ async def test_a_dns_filter_is_documented_with_the_access_rules(
     assert r.status_code == 200, r.text
     (n,) = r.json()["networks"]
     assert n["access"]["dns_filter"] == {
+        "lists": [],
         "block": ["instagram.com", "tiktok.com"],
         "allow": ["edu.tiktok.com"],
     }
@@ -537,6 +538,125 @@ async def test_a_dns_filter_is_documented_with_the_access_rules(
     assert "dns_filter" not in (
         view["change"]["access"]["rules"][0] if view["change"]["access"]["rules"] else {}
     ) or (view["change"]["access"]["rules"][0]["dns_filter"] is None)
+
+
+async def test_block_lists_by_name_in_dns_filters(
+    admin: httpx.AsyncClient, core: CoreStandIn, fake: FakeServer, automation: None, runner: ChangeRunner
+) -> None:
+    sid = await router_01(admin, fake)
+    await admin.post(f"/api/v1/servers/{sid}/networks", json=NEW)
+    r = await admin.post(
+        "/api/v1/dns-block-lists",
+        json={"name": " Games ", "description": "Online games", "domains": ["Roblox.com", "*.fortnite.com"]},
+    )
+    assert r.status_code == 201, r.text
+    games = r.json()
+    assert (games["name"], games["domains"], games["updated_by"]) == (
+        "Games",
+        ["fortnite.com", "roblox.com"],
+        "admin",
+    )
+    for bad, message in (
+        ({"name": "games"}, "exists"),
+        ({"name": "a/b"}, "not a block list name"),
+        ({"name": "Social", "domains": ["not a domain"]}, "not a domain"),
+    ):
+        r = await admin.post("/api/v1/dns-block-lists", json=bad)
+        assert r.status_code == 422 and message in r.text, r.text
+
+    # A filter with the list and a domain of its own: documented by name, the server gets the domains.
+    rule = {"dns_filter": {"lists": ["games"], "block": ["tiktok.com"]}}
+    r = await admin.put(f"/api/v1/servers/{sid}/networks/vlan50/access", json=rule)
+    assert r.status_code == 200, r.text
+    (n,) = r.json()["networks"]
+    assert n["access"]["dns_filter"] == {"lists": ["Games"], "block": ["tiktok.com"], "allow": []}
+    iface = next(i for i in core.t("dcim/interfaces").values() if i["name"] == "vlan50")
+    assert iface["custom_fields"]["lanvex_access"]["dns_filter"]["lists"] == ["Games"]
+    served = {"lists": [], "block": ["fortnite.com", "roblox.com", "tiktok.com"], "allow": []}
+    assert r.json()["change"]["access"]["rules"][0]["dns_filter"] == served
+    r = await admin.post(f"/api/v1/servers/{sid}/networks/change")
+    assert r.status_code == 201 and "DNS filter (3 blocked)" in r.json()["summary"], r.text
+    plan = next(p for c, p in fake.calls if c == Cmd.HELPER_PLAN)
+    assert plan["access"]["rules"][0]["dns_filter"]["block"] == served["block"]
+    await admin.post(f"/api/v1/changes/{r.json()['id']}/cancel")
+    r = await admin.put(
+        f"/api/v1/servers/{sid}/networks/vlan50/access", json={"dns_filter": {"lists": ["Social"]}}
+    )
+    assert r.status_code == 422 and "Block list Social does not exist." in r.text, r.text
+    bad = {"rules": [{"interface": "vlan50", "dns_filter": {"lists": ["Games"]}}]}
+    r = await admin.post(f"/api/v1/servers/{sid}/changes", json=networks_request(bad))
+    assert r.status_code == 422 and "not their names" in r.text, r.text
+
+    # On the server as documented, with Kea's or dnsmasq's DHCP handing out the filter: in line.
+    facts = with_lanvex_vlan(assemble(load("nm")), "192.168.50.1")
+    fake.facts = facts.model_copy(
+        update={
+            "lanvex_access": [{"interface": "vlan50", "dns_filter": served}],
+            "dhcp": DhcpFacts(
+                pools=[
+                    DhcpPool(
+                        interface="vlan50",
+                        start="192.168.50.100",
+                        end="192.168.50.199",
+                        netmask="255.255.255.0",
+                        lease="2h",
+                        router="192.168.50.1",
+                        dns=["10.99.53.1"],
+                    )
+                ],
+                leases=[],
+            ),
+        }
+    )
+    await admin.post(f"/api/v1/servers/{sid}/collect")
+    (n,) = (await admin.get(f"/api/v1/servers/{sid}/networks")).json()["networks"]
+    assert (n["access_status"], n["dhcp"]) == ("in_sync", "in_sync"), n
+
+    # The list changes: the network differs until the next change brings the server in line.
+    r = await admin.put(
+        f"/api/v1/dns-block-lists/{games['id']}",
+        json={"description": "", "domains": ["roblox.com", "fortnite.com", "minecraft.net"]},
+    )
+    assert r.status_code == 200 and r.json()["name"] == "Games", r.text
+    view = (await admin.get(f"/api/v1/servers/{sid}/networks")).json()
+    assert view["networks"][0]["access_status"] == "differs"
+    assert "minecraft.net" in view["change"]["access"]["rules"][0]["dns_filter"]["block"]
+
+    # Deleted while a network names it: its rules cannot be used, and the server keeps what it has.
+    assert (await admin.delete(f"/api/v1/dns-block-lists/{games['id']}")).status_code == 204
+    view = (await admin.get(f"/api/v1/servers/{sid}/networks")).json()
+    (n,) = view["networks"]
+    assert n["access_status"] == "invalid" and n["access_problem"] == "Block list Games does not exist."
+    assert view["change"] is None or view["change"]["access"]["rules"][0]["dns_filter"] == served
+    assert [b["name"] for b in (await admin.get("/api/v1/dns-block-lists")).json()] == []
+
+
+async def test_block_lists_are_read_by_everyone_and_changed_by_admins(
+    reader: httpx.AsyncClient,
+) -> None:
+    assert (await reader.get("/api/v1/dns-block-lists")).json() == []
+    r = await reader.post("/api/v1/dns-block-lists", json={"name": "Games", "domains": []})
+    assert r.status_code == 403
+
+
+def networks_request(access: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "networks",
+        "vlans": [{"name": "vlan50", "parent": "eth0", "id": 50, "addresses": ["192.168.50.1/24"]}],
+        "dhcp": {
+            "pools": [
+                {
+                    "interface": "vlan50",
+                    "start": "192.168.50.100",
+                    "end": "192.168.50.199",
+                    "lease": "2h",
+                    "router": "192.168.50.1",
+                    "dns": ["192.168.50.1"],
+                }
+            ]
+        },
+        "access": access,
+    }
 
 
 NV_FOUND = {
@@ -610,7 +730,7 @@ async def test_netzverwaltung_is_documented_then_taken_over(
             {"network": "192.168.178.3/32", "ports": ["80/tcp", "443/tcp"]},  # the switch's web interface
         ],
         "services": ["22/tcp", "137-138/udp", "139/tcp", "445/tcp", "8080/tcp"],
-        "dns_filter": {"block": ["tiktok.com"], "allow": []},
+        "dns_filter": {"lists": [], "block": ["tiktok.com"], "allow": []},
     }
     again = (await admin.post(f"/api/v1/servers/{sid}/networks/import", json={})).json()
     assert {n["result"] for n in again["networks"]} == {"already documented"}
@@ -757,6 +877,17 @@ async def test_fixed_addresses_on_documented_devices(
     assert core.t("ipam/ip-addresses")[70]["status"] == "active"  # as documented
     r = await fixed("192.168.50.34", "aa:bb:cc:00:00:08")  # nas eth1 has no MAC address in Lanvex Core
     assert r.status_code == 200, r.text
+
+
+def test_netzverwaltungs_block_lists_are_lanvexs_of_the_same_name() -> None:
+    from lanvex.networks.service import nv_access
+
+    gast = NV_FOUND["vlans"][0]
+    access, notes = nv_access(gast, {}, {}, {"Kinder": ["roblox.com"]})
+    assert access.dns_filter is not None and access.dns_filter.lists == ["Kinder"]
+    assert not any("Block list" in n for n in notes)
+    _, notes = nv_access(gast, {}, {}, {})
+    assert "Block list kinder not taken over: Lanvex has no list of that name." in notes
 
 
 def test_what_a_takeover_would_drop() -> None:

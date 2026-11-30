@@ -5,7 +5,16 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from lanvex.changes.schemas import HOSTNAME_RE, IFACE_RE, LEASE_RE, MAC_RE, AccessSettings, NetworksRequest
+from lanvex.changes.schemas import (
+    HOSTNAME_RE,
+    IFACE_RE,
+    LEASE_RE,
+    MAC_RE,
+    AccessSettings,
+    NetworksRequest,
+    check_domains,
+    check_list_names,
+)
 from lanvex.schemas import ApiModel
 
 NetworkStatus = Literal[
@@ -222,3 +231,38 @@ class FixedIn(ApiModel):
         if not isinstance(ip, ipaddress.IPv4Address):
             raise ValueError("An IPv4 address.")
         return str(ip)
+
+
+class BlockListEdit(ApiModel):
+    """A DNS block list's description and domains. Its name stays: networks refer to it by name."""
+
+    description: str = Field(default="", max_length=200)
+    domains: list[str] = Field(default_factory=list, max_length=5000)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, v: str) -> str:
+        return " ".join(v.split())
+
+    @field_validator("domains")
+    @classmethod
+    def _domains(cls, v: list[str]) -> list[str]:
+        return check_domains(v)
+
+
+class BlockListIn(BlockListEdit):
+    name: str = Field(min_length=1, max_length=64)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return check_list_names([v])[0]
+
+
+class BlockListOut(ApiModel):
+    id: uuid.UUID
+    name: str
+    description: str
+    domains: list[str]
+    updated_at: datetime
+    updated_by: str | None = None

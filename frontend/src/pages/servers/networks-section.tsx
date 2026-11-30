@@ -11,7 +11,8 @@ import { Badge, Notice, Skeleton, type Tone } from "@/components/ui/misc";
 import { api, errorMessage } from "@/lib/api";
 import { fieldError } from "@/lib/hooks";
 import { useNetBoxLabel } from "@/lib/system";
-import type { AccessSettings, ChangeDetail, ImportReport, DhcpStatus, HostFacts, NetworkLease, NetworksView, NetworkStatus, Server, ServerNetwork, SwitchChangeDetail } from "@/lib/types";
+import { useBlockLists } from "@/pages/settings-dns";
+import type { AccessSettings, ChangeDetail, DnsFilter, ImportReport, DhcpStatus, HostFacts, NetworkLease, NetworksView, NetworkStatus, Server, ServerNetwork, SwitchChangeDetail } from "@/lib/types";
 import { absoluteTime, relativeTime } from "@/lib/utils";
 
 const STATUS: Record<NetworkStatus, { tone: Tone; label: string }> = {
@@ -774,7 +775,7 @@ function AccessMatrix({ networks, isAdmin, onEdit }: { networks: ServerNetwork[]
                     {a ? ["DHCP", "DNS", ...a.services.map(serviceLabel)].join(", ") : "?"}
                   </td>
                   <td className="px-3 py-2">
-                    {!a ? "?" : a.dns_filter ? `${a.dns_filter.block.length} blocked${a.dns_filter.allow.length ? `, ${a.dns_filter.allow.length} exceptions` : ""}` : no}
+                    {!a ? "?" : a.dns_filter ? filterSummary(a.dns_filter) : no}
                   </td>
                   <td className="px-3 py-2">
                     {n.access_status === "invalid" ? (
@@ -811,6 +812,13 @@ function AccessMatrix({ networks, isAdmin, onEdit }: { networks: ServerNetwork[]
   );
 }
 
+function filterSummary(f: DnsFilter): string {
+  const parts = [...(f.lists ?? [])];
+  if (f.block.length) parts.push(`${f.block.length} ${parts.length ? "more" : "blocked"}`);
+  if (f.allow.length) parts.push(`${f.allow.length} ${f.allow.length === 1 ? "exception" : "exceptions"}`);
+  return parts.join(", ") || "Nothing blocked";
+}
+
 type DestinationRow = { network: string; ports: string };
 
 function AccessDialog({
@@ -833,6 +841,8 @@ function AccessDialog({
   const [services, setServices] = React.useState<string[]>([]);
   const [extra, setExtra] = React.useState("");
   const [filtering, setFiltering] = React.useState(false);
+  const [lists, setLists] = React.useState<string[]>([]);
+  const blockLists = useBlockLists(n !== null);
   const [blocked, setBlocked] = React.useState("");
   const [allowed, setAllowed] = React.useState("");
   React.useEffect(() => {
@@ -849,6 +859,7 @@ function AccessDialog({
     setServices(a.services.filter((p) => SERVICES.some((x) => x.port === p)));
     setExtra(a.services.filter((p) => !SERVICES.some((x) => x.port === p)).join(", "));
     setFiltering(!!a.dns_filter);
+    setLists(a.dns_filter?.lists ?? []);
     setBlocked((a.dns_filter?.block ?? []).join("\n"));
     setAllowed((a.dns_filter?.allow ?? []).join("\n"));
     save.reset();
@@ -866,7 +877,7 @@ function AccessDialog({
             ...rows.filter((r) => r.network.trim()).map((r) => ({ network: r.network.trim(), ports: split(r.ports) })),
           ],
           services: [...services, ...split(extra)],
-          dns_filter: filtering ? { block: split(blocked), allow: split(allowed) } : null,
+          dns_filter: filtering ? { lists, block: split(blocked), allow: split(allowed) } : null,
         },
       }),
     onSuccess: (v) => {
@@ -938,6 +949,31 @@ function AccessDialog({
                 disabled={!n?.pool && !filtering}
                 onChange={(e) => setFiltering(e.target.checked)}
               />
+              {filtering && (
+                <div className="grid gap-1.5">
+                  <p className="text-xs font-medium text-muted">Block lists</p>
+                  {blockLists.data?.length ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      {blockLists.data.map((b) => (
+                        <Checkbox
+                          key={b.id}
+                          id={`ac-list-${b.id}`}
+                          label={`${b.name} (${b.domains.length})`}
+                          checked={lists.some((x) => x.toLowerCase() === b.name.toLowerCase())}
+                          onChange={(e) => setLists(e.target.checked ? [...lists, b.name] : lists.filter((x) => x.toLowerCase() !== b.name.toLowerCase()))}
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-faint">{blockLists.isPending ? "Loading" : "None yet: Settings, DNS block lists"}</p>
+                  )}
+                  {lists
+                    .filter((x) => blockLists.data && !blockLists.data.some((b) => b.name.toLowerCase() === x.toLowerCase()))
+                    .map((x, i) => (
+                      <Checkbox key={x} id={`ac-list-gone-${i}`} label={`${x} (does not exist)`} checked onChange={() => setLists(lists.filter((y) => y !== x))} />
+                    ))}
+                </div>
+              )}
               {filtering && (
                 <div className="grid grid-cols-2 gap-3">
                   <Field label="Blocked, with every name below" htmlFor="ac-block" hint="One domain per line">

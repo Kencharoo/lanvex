@@ -107,7 +107,13 @@ back and reloads Kea again.
 - Kea serves DHCP only. Devices get the server's address as their DNS server unless the network
   says otherwise, so something on the server must answer DNS there (dnsmasq for DNS alone, Unbound,
   BIND); the preview says so.
-- DNS filters and taking over from Netzverwaltung need dnsmasq, and are refused on a Kea server.
+- DNS filters work next to Kea (since 1.4): Kea hands out the filter's address, and the filter passes
+  on what it does not block to the server's address, where that DNS server answers. The DNS server
+  must leave the filters' addresses (`10.99.53.0/24` on `lxdns`) alone: for dnsmasq, `bind-dynamic`
+  and `except-interface=lxdns`; for BIND, `listen-on { !10.99.53.0/24; any; };`. Lanvex refuses the
+  filter while a DNS server answers on every address at once (dnsmasq as Debian installs it); one that
+  takes the new addresses anyway stops the filter from starting, and the change is rolled back.
+- Taking over from Netzverwaltung needs dnsmasq, and is refused on a Kea server.
 - Pools Lanvex already serves with dnsmasq stay with dnsmasq: a network is never served twice. Remove
   them, set up Kea, then add them again.
 - Leases appear on the server page when Kea's lease file (`/var/lib/kea/kea-leases4.csv`) is readable
@@ -171,16 +177,33 @@ echo) through between networks; Lanvex does not change ufw's files.
 
 ## DNS filter
 
-In the same editor, **Block names for devices on this network** takes a list of domains (each blocks
-the domain and every name below it: `tiktok.com` also blocks `www.tiktok.com`) and exceptions that are
-answered anyway (`edu.tiktok.com`). Devices asking for a blocked name get "no such name".
+In the same editor, **Block names for devices on this network** takes block lists by name, domains of
+its own (each blocks the domain and every name below it: `tiktok.com` also blocks `www.tiktok.com`) and
+exceptions that are answered anyway (`edu.tiktok.com`). Devices asking for a blocked name get "no such
+name".
+
+### Block lists
+
+*Settings, DNS block lists* keeps named lists of domains (*Games*, *Social media*), for any number of
+networks to block by name. A list is pasted or loaded from a file: one domain per line, a hosts file
+(`0.0.0.0 example.com`), an Adblock list (`||example.com^`) or dnsmasq's `address=/example.com/` lines;
+comments and local names are left out.
+
+- A network's access rules in Lanvex Core name the lists (`"lists": ["Games"]` in `lanvex_access`); the
+  server gets their domains when Lanvex prepares a change. Up to 5000 domains per network, lists
+  included, and 5000 per list.
+- A list's name stays as it was created: networks use it by that name.
+- After a list changes, every network using it differs from its server until the next change.
+- A deleted list that a network still names makes the network's access rules unusable: the server
+  keeps its current filter until the list is taken out of the rules.
 
 As in Netzverwaltung, dnsmasq cannot tell networks apart, so each filtered network gets a dnsmasq of its
 own (`lanvex-dns@<network>.service`, configured in `/etc/lanvex/dns/<network>.conf`). It answers on an
 address of Lanvex's dummy link `lxdns` (`10.99.53.1`, `.2`, … in the order of the networks' names),
 which DHCP hands to the network's devices as their DNS server, and passes every name it does not block
-to the main dnsmasq, so local device names keep working. The main dnsmasq is told to leave `lxdns`
-alone (and, where it would otherwise bind every address, to bind each interface's own addresses).
+to the main dnsmasq (or, [next to Kea](#kea-instead-of-dnsmasq), to the DNS server on the server's
+address), so local device names keep working. The main dnsmasq is told to leave `lxdns` alone (and,
+where it would otherwise bind every address, to bind each interface's own addresses).
 
 - A DNS filter needs Lanvex's DHCP pool on the network: that is how devices learn to use it.
 - `10.99.53.0/24` must be free on the server; Lanvex refuses the filter otherwise and says what uses it.
@@ -197,7 +220,8 @@ rebuilding the networks by hand, in two steps:
    of its networks in Lanvex Core: VLAN, the server's address, DHCP pool and lease time, fixed
    addresses, and access rules (the Internet, the main LAN and the switch's web interface as
    destinations, other VLANs, services on the server as ports, the DNS filter). The report says what
-   did not carry over: block lists by name, services Lanvex does not know by name. Nothing on the
+   did not carry over: block lists Lanvex has no list of the same name for, services Lanvex does not
+   know by name. Nothing on the
    server changes. A network Lanvex Core already documents keeps what it has (VLAN, address, pool,
    fixed addresses, access rules) and gets what it lacks; the report names each item added or kept.
 2. **Take over** (*Prepare takeover from Netzverwaltung*). One change replaces all of Netzverwaltung's

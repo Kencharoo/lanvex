@@ -34,3 +34,26 @@ test("alerts and monitoring settings", async ({ page }) => {
   await row.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("row", { name: /On call/ })).toHaveCount(0);
 });
+
+test("DNS block lists", async ({ page }) => {
+  await signIn(page, "/settings#dns-block-lists");
+  await expect(page.getByRole("heading", { name: "DNS block lists" })).toBeVisible();
+  await page.getByRole("button", { name: "Add list" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add block list" });
+  await dialog.getByLabel("Name").fill("Games");
+  await dialog.getByLabel("Domains").fill("# hosts file\n0.0.0.0 roblox.com\n||fortnite.com^\nRoblox.com");
+  await expect(dialog.getByText("2 domains")).toBeVisible();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  const row = page.getByRole("row", { name: /Games/ });
+  await expect(row).toContainText("2");
+  await expect(row).toContainText("by e2e-admin");
+
+  // The name stays: networks use the list by it.
+  await row.getByRole("button", { name: "Edit" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit Games" });
+  await expect(edit.getByLabel("Name")).toBeDisabled();
+  await expect(edit.getByLabel("Domains")).toHaveValue("fortnite.com\nroblox.com");
+  await edit.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("row", { name: /Games/ })).toHaveCount(0);
+  await expect(page.getByText("No block lists")).toBeVisible();
+});

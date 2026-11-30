@@ -55,7 +55,7 @@ import sys
 import tempfile
 import time
 
-HELPER_VERSION = 7
+HELPER_VERSION = 8
 STATE_DIR = "/var/lib/lanvex/changes"
 LOCK_FILE = "/run/lanvex-netapply.lock"
 NETPLAN_DIR = "/etc/netplan"
@@ -2677,8 +2677,9 @@ def kea_subnet_id(iface: str) -> int:
     return 0x40000000 | (int(hashlib.sha256(iface.encode()).hexdigest()[:8], 16) & 0x3FFFFFFF)
 
 
-def render_kea(pools: list) -> str:
-    """Lanvex's shared networks for Kea: one per network, with its subnet, pool and fixed addresses."""
+def render_kea(pools: list, filters: dict | None = None) -> str:
+    """Lanvex's shared networks for Kea: one per network, with its subnet, pool and fixed addresses.
+    filters: interface -> its DNS filter's address, handed out as the DNS server instead."""
     nets = []
     for p in pools:
         subnet = {
@@ -2688,7 +2689,10 @@ def render_kea(pools: list) -> str:
             "valid-lifetime": lease_seconds(p["lease"]),
             "option-data": [
                 {"name": "routers", "data": p["router"]},
-                {"name": "domain-name-servers", "data": ", ".join(p["dns"])},
+                {
+                    "name": "domain-name-servers",
+                    "data": (filters or {}).get(p["interface"]) or ", ".join(p["dns"]),
+                },
             ],
             "reservations": [
                 dict(
@@ -3275,6 +3279,18 @@ def dns_net_clash() -> str | None:
     return None
 
 
+def dns_wildcard_listener() -> str | None:
+    """The program that answers DNS on every address of the server (UDP port 53 on the wildcard
+    address), if one does: the DNS filters cannot bind their addresses next to it."""
+    r = run(["ss", "-H", "-u", "-l", "-n", "-p", "sport", "=", ":53"], timeout=15)
+    for line in r.stdout.splitlines():
+        cols = line.split()
+        if len(cols) >= 4 and cols[3].rsplit(":", 1)[0] in ("0.0.0.0", "*"):  # noqa: S104 - read, not bound
+            m = re.search(r'users:\(\("([^"]+)"', line)
+            return m.group(1) if m else "A program"
+    return None
+
+
 def our_dns_filters() -> list:
     if not os.path.isdir(DNS_DIR):
         return []
@@ -3711,11 +3727,20 @@ def networks_plan(change: dict) -> dict:
     # DNS filters: one dnsmasq per filtered network, on Lanvex's dummy link.
     filters = dns_addresses(rules)
     filters_before = our_dns_filters()
-    if server == "kea" and (filters or takeover):
-        raise Refused(
-            "unsupported",
-            "Kea serves DHCP here; DNS filters and taking over from Netzverwaltung need dnsmasq.",
-        )
+    if server == "kea" and takeover:
+        raise Refused("unsupported", "Kea serves DHCP here; taking over from Netzverwaltung needs dnsmasq.")
+    if server == "kea" and filters:
+        # Next to dnsmasq Lanvex has its own configuration bind each address; Kea answers no DNS, so the
+        # server's DNS server is someone else's.
+        other = dns_wildcard_listener()
+        if other:
+            raise Refused(
+                "conflict",
+                "%s answers DNS on every address of this server, so the DNS filters cannot have theirs "
+                "(%s). Have it bind each address and leave out %s: for dnsmasq, bind-dynamic and "
+                "except-interface=%s; for BIND, listen-on { !%s; any; };"
+                % (other, DNS_NET, DNS_LINK, DNS_LINK, DNS_NET),
+            )
     if filters:
         clash = dns_net_clash()
         if clash:
@@ -3772,13 +3797,12 @@ def networks_plan(change: dict) -> dict:
             )
         state = service_state(setup["unit"])
         kea = dict(state, unit=setup["unit"], wanted=bool(pools), serves=sorted(served))
-        add(KEA_FILE, "Kea: DHCP for the Lanvex networks", render_kea(pools))
+        add(KEA_FILE, "Kea: DHCP for the Lanvex networks", render_kea(pools, filters))
+        # Kea answers no DNS: on the server's own address another DNS server must, for the devices or,
+        # on filtered networks, for the filter, which passes on what it does not block.
         own_dns = sorted({d for p in pools for d in p["dns"] if d == p["router"]})
         if own_dns:
-            warnings.append(
-                "Kea serves DHCP only: devices get %s as their DNS server, so a DNS server must answer there."
-                % ", ".join(own_dns)
-            )
+            warnings.append("Kea serves DHCP only: a DNS server must answer on %s." % ", ".join(own_dns))
     elif pools is not None:
         if pools:
             if not dnsmasq_service():

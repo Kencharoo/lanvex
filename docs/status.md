@@ -92,6 +92,14 @@ back; a change made on the switch since the preview, not written at all; a switc
 writes; readers, approval by the wrong port name, cancelling. In the browser (Playwright, with the lab
 specs): allowing changes, a change and its reversal through preview, approval and read back.
 
+Since 1.4, VLANs and port descriptions, against the same agent: a VLAN created (row status
+createAndGo) with its name and tagged ports and read back, renamed, deleted (destroy); deleting a VLAN
+ports still carry, or VLAN 1, refused; a refused write undone, a new VLAN deleted again; a VLAN made
+on the switch since the preview not written; a port's description (`ifAlias`) changed and read back;
+tagged VLANs added on a link aggregation and on the port the switch reaches Lanvex through, anything
+else refused there. A server's networks name the switch port their trunk is on and the VLAN it lacks. In the
+browser (lab specs): VLAN 50 created and deleted, a port's description changed.
+
 ### IPv6 and static routes in server changes (new in 1.3)
 
 Helper unit tests: validation (methods, addresses, link-local and on-link gateways and next hops,
@@ -114,7 +122,12 @@ lease time, router, DNS, fixed addresses, stable subnet IDs). Parser tests: Lanv
 after its dnsmasq file, Kea's lease file (released and declined leases left out). Lab test (CI, Debian
 12 with kea-dhcp4-server): Kea set up as docs/networks.md says, a new VLAN's pool written for Kea,
 checked with `kea-dhcp4 -t`, Kea reloaded and asked over its control socket, a real client gets its
-fixed address and Kea's lease file has it; the pool removed and that rolled back.
+fixed address and Kea's lease file has it; the pool removed and that rolled back. Since 1.4 with a DNS
+filter: refused while Debian's dnsmasq answers DNS on every address; with dnsmasq set to bind each
+address but `lxdns`'s, Kea hands the client the filter's address, a name below the blocked domain
+answers "no such name", and the server's own name resolves through dnsmasq on the server's address.
+A local check found that a dnsmasq on the wildcard address keeps a second one from binding a single
+address on the same port, hence the refusal.
 
 ### Bridges and bonds on servers (new in 1.3)
 
@@ -158,6 +171,7 @@ On every push, in the CI lab:
 | What | How |
 |---|---|
 | DNS filter | A real client on VLAN 50 gets the filter (`10.99.53.1`) as its DNS server by DHCP. Asked over UDP from the client: the blocked domain and a name below it answer "no such name", the client's own name (known only to the main dnsmasq) resolves. Switched off: the filter's dnsmasq and `lxdns` are gone; that rolled back: the filter answers again. The helper's check asks the filter itself. On Fedora 44 (firewalld), Ubuntu 24.04 (Lanvex's table, and ufw) and Debian 12 |
+| Block lists (1.4) | API tests: lists added (names unique without case, domains checked), changed and deleted; a network's filter names a list and the server gets its domains with the network's own; a list that does not exist is refused, and one deleted while in use makes the rules unusable while the server keeps its filter; a changed list makes the network differ; a request naming lists sent straight to a server is refused; readers see lists, only administrators change them; Netzverwaltung's list names taken over where Lanvex has the list. A filtered network's DHCP pool (handing out the filter) counts as in line. Unit tests for reading hosts files, Adblock and dnsmasq lines; browser test for the settings |
 | Takeover | On Fedora 44, a stand-in of Netzverwaltung as on KlassenServer (its `netz.yaml`, NetworkManager profile `vlan-gast`, zone, `nv-` policy and dnsmasq file, a running `netzverwaltung.service`, and hand-kept neighbours `lan-to-switch.xml` and `switch-mgmt.conf`) serves a real client its fixed address. The helper reads it (*inspect*); a networks change for the same VLAN is refused without the takeover and planned with it (its files deleted, Lanvex's created, its service stopped first). Applied and verified: the client gets the same address from Lanvex, the neighbours are untouched. Rolled back: Netzverwaltung's profile, zone, files and service are back and serve the client again. Its first run found that dnsmasq, left on Fedora's default `local-service=host` once Netzverwaltung's file was gone, served no network while the check passed; fixed, and the check now asks for DNS in each network |
 | Import | API tests: `netz.yaml` and policies into Lanvex Core (VLANs, addresses, pools, lease times, fixed addresses, access rules incl. main LAN and switch interface from the policies, DNS filters); networks already documented are kept; the report lists what did not carry over; the takeover change carries every Netzverwaltung network. Into networks documented before (1.0.1): the plain IP range becomes the pool, the NAS documented on its eth0 gets its fixed address, access rules are added, and the takeover is refused, naming each gap, until they are; fixed addresses on documented devices are refused for the server's own address, another MAC address on the interface, or a MAC address another device has. Helper unit tests: a takeover lacking one of its networks, on a server without NetworkManager, or with a hand-kept policy naming one of its zones is refused; its hand-kept files are never part of it |
 
@@ -359,8 +373,8 @@ with the helper installed through sudo exactly as documented. Only lab container
 
 | What | How |
 |---|---|
-| Backend | 532 tests: 468 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 9 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 53 SSH lab (6 reading, discovery and recording; 17 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
-| Frontend | Type check, 34 unit tests, production build; 14 Playwright tests in Chrome (3 in the lab job in CI, one of them changing a switch in software; 1 against Lanvex Core; 1 single sign-on across two sites; 1 reading two SNMP switches in software) |
+| Backend | 542 tests: 478 unit and API (real PostgreSQL, SNMP agents in the test process, migrations up/down/up with no drift), 2 against OpenLDAP (in CI), 9 live NetBox (run locally against Lanvex Core 1.4.0.dev0 on NetBox 4.7.5), 53 SSH lab (6 reading, discovery and recording; 17 changes, 5 of them on Debian 12 with ifupdown; 30 networks runs on Fedora 44, Ubuntu 24.04 and Debian 12, of which 8 are skipped by design: ufw only on Ubuntu, the takeover only on Fedora, Kea only on Debian). The lab tests run in CI on every push (33 passed for 1.0.0); the one that also needs a live NetBox ran locally against Lanvex Core 4.7.5, as its own service account |
+| Frontend | Type check, 36 unit tests, production build; 15 Playwright tests in Chrome (3 in the lab job in CI, one of them changing a switch in software; 1 against Lanvex Core; 1 single sign-on across two sites; 1 reading two SNMP switches in software) |
 | Lanvex Core | Its own 22 tests (permissions of the service account, including changing devices but not adding or deleting them; the custom fields for DHCP and access rules; sign-in through Lanvex; its CSRF cookie for scripts), run for 1.4.0.dev0 |
 | Helper | Runs on Python 3.7+ (checked with vermin); stdlib only, plus PyYAML on netplan hosts |
 
@@ -387,11 +401,10 @@ with the helper installed through sudo exactly as documented. Only lab container
 
 ## Not built yet
 
-- Block lists by name for the DNS filter; DNS filters on Kea servers.
 - **More kinds of server change.** Bridges and bonds with the interface Lanvex connects through as a
   member; IPv6 DNS servers; DHCPv6 on ifupdown servers; nftables rules for DHCP (pointed out today).
-- Other switch changes (creating VLANs, port names, saving the configuration); discovery of devices no
-  server or switch sees; a deployment wizard.
+- Saving a switch's configuration after a change; discovery of devices no server or switch sees; a
+  deployment wizard.
 - Editing prefix tenant and scopes other than a site, and IP tenant/role/NAT; device creation.
 
 ## Known limitations

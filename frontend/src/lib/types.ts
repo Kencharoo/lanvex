@@ -590,8 +590,25 @@ export interface AccessSettings {
   internet: boolean;
   destinations: AccessDestination[];
   services: string[];
-  /** Names devices cannot look up (each with every name below it), except the exceptions. null: off. */
-  dns_filter?: { block: string[]; allow: string[] } | null;
+  /** Names devices cannot look up (each with every name below it), from the named block lists and its own,
+   * except the exceptions. null: off. A server reports only domains (lists empty). */
+  dns_filter?: DnsFilter | null;
+}
+
+export interface DnsFilter {
+  lists?: string[];
+  block: string[];
+  allow: string[];
+}
+
+/** Domains a DNS filter blocks by the list's name. */
+export interface BlockList {
+  id: string;
+  name: string;
+  description: string;
+  domains: string[];
+  updated_at: string;
+  updated_by: string | null;
 }
 
 export interface AccessRule extends AccessSettings {

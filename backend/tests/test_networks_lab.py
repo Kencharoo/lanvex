@@ -71,7 +71,7 @@ RESET = {
         # Kea back to off, with Debian's configuration (the Kea test sets it up for Lanvex).
         "systemctl disable --now kea-dhcp4-server 2>/dev/null; rm -f /etc/kea/lanvex-shared-networks.json; "
         "if [ -f /etc/kea/kea-dhcp4.conf.dist ]; then cp /etc/kea/kea-dhcp4.conf.dist /etc/kea/kea-dhcp4.conf; fi; "
-        "systemctl enable dnsmasq 2>/dev/null; systemctl restart dnsmasq"
+        "rm -f /etc/dnsmasq.d/lab-dns.conf; systemctl enable dnsmasq 2>/dev/null; systemctl restart dnsmasq"
     ),
 }
 
@@ -714,3 +714,33 @@ def test_kea_serves_the_pools_where_it_is_set_up(host: str) -> None:
     call(host, "rollback", {"id": cid})
     assert json.loads(sh(host, "cat /etc/kea/lanvex-shared-networks.json"))[0]["name"] == "lanvex-vlan50"
     assert sh(host, "systemctl is-active kea-dhcp4-server || true").strip() == "active"
+
+    # A DNS filter next to Kea: Kea hands out the filter's address, and the filter passes on what it does
+    # not block to the DNS server on the server's address (here Debian's dnsmasq). As Debian leaves it,
+    # dnsmasq holds every address; set up as docs/networks.md says, it binds each but lxdns's.
+    request["access"] = {
+        "rules": [{"interface": "vlan50", "dns_filter": {"block": ["blocked.lanvex.test"], "allow": []}}]
+    }
+    refused = call(host, "plan", request, check=False)
+    assert (
+        refused["error"]["code"] == "conflict"
+        and "dnsmasq answers DNS on every address" in refused["error"]["message"]
+    ), refused
+    sh(
+        host,
+        "printf 'bind-dynamic\\nexcept-interface=lxdns\\n' > /etc/dnsmasq.d/lab-dns.conf && "
+        "systemctl restart dnsmasq",
+    )
+    cid, plan = apply(host, request)
+    kea = next(f for f in plan["files"] if f["path"] == "/etc/kea/lanvex-shared-networks.json")
+    assert json.loads(kea["after"])[0]["subnet4"][0]["option-data"][1]["data"] == "10.99.53.1"
+    result = call(host, "verify", {"id": cid})
+    assert result["passed"], result["checks"]
+    assert call(host, "confirm", {"id": cid})["state"] == "confirmed"
+    sh(CLIENT, "nmcli connection delete client50 >/dev/null 2>&1; ip link del eth0.50 2>/dev/null; true")
+    client_gets("192.168.50.21", host)
+    assert sh(CLIENT, "nmcli -g IP4.DNS device show eth0.50").strip() == "10.99.53.1"
+    sh(CLIENT, "ip route add 10.99.53.0/24 via 192.168.50.1 dev eth0.50")
+    assert client_dns("10.99.53.1", "www.blocked.lanvex.test") == (3, 0)
+    code, answers = client_dns("10.99.53.1", host)  # from the server's /etc/hosts, through its dnsmasq
+    assert code == 0 and answers >= 1

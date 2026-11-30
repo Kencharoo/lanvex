@@ -288,7 +288,7 @@ the switch, an address in each, DHCP for the devices, and rules for what they ma
 |---|---|
 | **DHCP** | dnsmasq, or Kea where it already runs. The pool is an IP range tagged `lanvex-dhcp`, with an optional lease time. A fixed address is an IP address with a MAC address. *Make fixed* turns a lease into one |
 | **What devices may reach** | Closed by default except DHCP and DNS on the server. Per network: the Internet (masqueraded), other Lanvex networks, other networks or single addresses with ports, services on the server. On firewalld, ufw, or Lanvex's own nftables table |
-| **DNS filter** | Blocked domains (with every name below them) and exceptions, per network. Needs Lanvex's DHCP pool on the network |
+| **DNS filter** | Block lists by name (*Settings, DNS block lists*), blocked domains (with every name below them) and exceptions, per network. Needs Lanvex's DHCP pool on the network, with dnsmasq or Kea |
 | **Netzverwaltung** | *Import from Netzverwaltung* documents its networks in Lanvex Core; *Prepare takeover* replaces it in one change, and a rollback brings it back exactly as it was |
 
 **The server needs** NetworkManager, netplan or ifupdown on the trunk, the dnsmasq service (or Kea, set

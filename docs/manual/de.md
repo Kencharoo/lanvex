@@ -299,7 +299,7 @@ Trunk zum Switch, eine Adresse darin, DHCP für die Geräte und Regeln, was sie 
 |---|---|
 | **DHCP** | dnsmasq, oder Kea, wo es schon läuft. Der Bereich ist ein IP-Bereich mit dem Tag `lanvex-dhcp`, mit optionaler Lease-Dauer. Eine feste Adresse ist eine IP-Adresse mit MAC-Adresse. *Make fixed* macht aus einem Lease eine |
 | **Was Geräte erreichen dürfen** | Standardmäßig nur DHCP und DNS auf dem Server. Je Netz: das Internet (maskiert), andere Lanvex-Netze, andere Netze oder einzelne Adressen mit Ports, Dienste auf dem Server. Mit firewalld, ufw oder Lanvex' eigener nftables-Tabelle |
-| **DNS-Filter** | Gesperrte Domänen (mit allen Namen darunter) und Ausnahmen, je Netz. Braucht Lanvex' DHCP-Bereich im Netz |
+| **DNS-Filter** | Sperrlisten nach Namen (*Settings, DNS block lists*), gesperrte Domänen (mit allen Namen darunter) und Ausnahmen, je Netz. Braucht Lanvex' DHCP-Bereich im Netz, mit dnsmasq oder Kea |
 | **Netzverwaltung** | *Import from Netzverwaltung* dokumentiert ihre Netze in Lanvex Core; *Prepare takeover* ersetzt sie in einer Änderung, und ein Rollback stellt sie genau so wieder her, wie sie war |
 
 **Der Server braucht** NetworkManager, netplan oder ifupdown auf dem Trunk, den dnsmasq-Dienst (oder

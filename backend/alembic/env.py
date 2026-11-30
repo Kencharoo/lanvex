@@ -10,6 +10,7 @@ from lanvex.changes.models import ServerChange  # noqa: F401
 from lanvex.core.config import get_settings
 from lanvex.core.db import Base
 from lanvex.monitoring.models import Alert  # noqa: F401
+from lanvex.networks.models import DnsBlockList  # noqa: F401
 from lanvex.servers.models import Server, ServerSnapshot  # noqa: F401
 from lanvex.switches.models import Switch  # noqa: F401
 
