@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from lanvex.changes.runner import ChangeRunner
+from lanvex.changes.schemas import LinkRequest
 from lanvex.core.config import get_settings
 from lanvex.core.db import Database
 from lanvex.core.ratelimit import MemoryRateLimiter
@@ -539,11 +540,12 @@ async def test_a_bridge_takes_over_the_interface_lanvex_connects_through(lab, ho
             "/etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null; true",
         ).split()
     }
-    plan = helper_call(host, "plan", request)
+    payload = LinkRequest(**request).helper_payload()  # as the runner sends it
+    plan = helper_call(host, "plan", payload)
     cid = hashlib.sha256(os.urandom(8)).hexdigest()[:32]
     expect = {"backend": plan["backend"], "files": {f["path"]: f["sha256"] for f in plan["files"]}}
     try:
-        applied = helper_call(host, "apply", request | {"id": cid, "rollback_seconds": 120, "expect": expect})
+        applied = helper_call(host, "apply", payload | {"id": cid, "rollback_seconds": 120, "expect": expect})
         assert applied["state"] == "applied", applied
         assert ipv4(host, "lxbr1") == [MGMT[host]]
         helper_call(host, "rollback", {"id": cid})
