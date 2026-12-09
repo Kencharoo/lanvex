@@ -244,18 +244,13 @@ export function ChangesSection({
 }
 
 /** Interfaces that can become members: Ethernet, in no bridge or bond, no addresses, no VLANs on them. */
-function freeInterfaces(facts: HostFacts, protectedPatterns: string[]): string[] {
+/** Interfaces that can become members: Ethernet, in no bridge or bond, carrying no VLAN, not protected.
+ * One with addresses can join too: the bridge or bond then takes over its IP settings. */
+export function memberCandidates(facts: HostFacts, protectedPatterns: string[]): { name: string; addresses: string[] }[] {
   const parents = new Set(facts.interfaces.filter((i) => i.kind === "vlan").map((i) => i.parent));
   return facts.interfaces
-    .filter(
-      (i) =>
-        (i.kind === "ethernet" || i.kind === "veth") &&
-        !i.master &&
-        !parents.has(i.name) &&
-        !i.addresses.some((a) => a.scope !== "link") &&
-        !isProtected(i.name, protectedPatterns),
-    )
-    .map((i) => i.name);
+    .filter((i) => (i.kind === "ethernet" || i.kind === "veth") && !i.master && !parents.has(i.name) && !isProtected(i.name, protectedPatterns))
+    .map((i) => ({ name: i.name, addresses: i.addresses.filter((a) => a.scope !== "link").map((a) => a.address) }));
 }
 
 const BOND_MODES: [string, string][] = [
@@ -271,7 +266,8 @@ const BOND_MODES: [string, string][] = [
 function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server: Server; facts: HostFacts; readiness: ChangeReadiness; open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const free = freeInterfaces(facts, r.protected_interfaces);
+  const candidates = memberCandidates(facts, r.protected_interfaces);
+  const addressed = new Map(candidates.filter((c) => c.addresses.length).map((c) => [c.name, c.addresses]));
   const [d, setD] = React.useState({ type: "bridge" as "bridge" | "bond", name: "br1", members: [] as string[], mode: "active-backup", stp: false, method: "none" as "none" | "static" | "dhcp", addresses: "", gateway: "" });
   const prepare = useMutation({
     mutationFn: (body: LinkRequestBody) => api<ChangeDetail>(`/servers/${s.id}/changes`, { method: "POST", body }),
@@ -292,6 +288,8 @@ function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server:
   }, [open]);
   const set = (patch: Partial<typeof d>) => setD((prev) => ({ ...prev, ...patch }));
   const err = (...names: string[]) => fieldError(prepare.error, ...names);
+  const withIp = d.members.filter((m) => addressed.has(m));
+  const ipFrom = withIp.length === 1 ? withIp[0] : null;
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent title={`Add a bridge or bond on ${s.name}`} width="max-w-xl">
@@ -306,9 +304,13 @@ function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server:
               members: d.members,
               mode: d.type === "bond" ? d.mode : null,
               stp: d.type === "bridge" && d.stp,
-              method: d.method,
-              addresses: d.method === "static" ? split(d.addresses) : [],
-              gateway: d.method === "static" && d.gateway.trim() ? d.gateway.trim() : null,
+              ...(ipFrom
+                ? { method: "none", addresses: [], gateway: null, ip_from: ipFrom }
+                : {
+                    method: d.method,
+                    addresses: d.method === "static" ? split(d.addresses) : [],
+                    gateway: d.method === "static" && d.gateway.trim() ? d.gateway.trim() : null,
+                  }),
             });
           }}
         >
@@ -327,24 +329,24 @@ function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server:
             </div>
             <fieldset className="grid gap-1.5">
               <legend className="mb-1.5 text-[13px] font-medium">Members</legend>
-              {free.length === 0 ? (
-                <p className="text-[13px] text-muted">No free interfaces: members need to be Ethernet interfaces without addresses.</p>
+              {candidates.length === 0 ? (
+                <p className="text-[13px] text-muted">No Ethernet interfaces that can join.</p>
               ) : (
                 <div className="flex flex-wrap gap-x-5 gap-y-1.5">
-                  {free.map((m) => (
+                  {candidates.map((c) => (
                     <Checkbox
-                      key={m}
-                      id={`lk-m-${m}`}
-                      label={m}
-                      checked={d.members.includes(m)}
-                      onChange={(e) => set({ members: e.target.checked ? [...d.members, m] : d.members.filter((x) => x !== m) })}
+                      key={c.name}
+                      id={`lk-m-${c.name}`}
+                      label={c.addresses.length ? `${c.name} (${c.addresses.join(", ")})` : c.name}
+                      checked={d.members.includes(c.name)}
+                      onChange={(e) => set({ members: e.target.checked ? [...d.members, c.name] : d.members.filter((x) => x !== c.name) })}
                     />
                   ))}
                 </div>
               )}
-              {err("members") && (
+              {(err("members") || withIp.length > 1) && (
                 <p role="alert" className="text-xs text-danger">
-                  {err("members")}
+                  {withIp.length > 1 ? "Only one member can have addresses." : err("members")}
                 </p>
               )}
             </fieldset>
@@ -361,14 +363,18 @@ function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server:
             ) : (
               <Checkbox id="lk-stp" label="Spanning tree (STP)" checked={d.stp} onChange={(e) => set({ stp: e.target.checked })} />
             )}
-            <Field label="IPv4" htmlFor="lk-method">
-              <Select id="lk-method" value={d.method} onChange={(e) => set({ method: e.target.value as "none" | "static" | "dhcp" })}>
-                <option value="none">No address</option>
-                <option value="static">Static</option>
-                <option value="dhcp">From DHCP</option>
-              </Select>
-            </Field>
-            {d.method === "static" && (
+            {ipFrom ? (
+              <Notice tone="info">{`IPv4 and IPv6: ${ipFrom}'s settings, with its MAC address`}</Notice>
+            ) : (
+              <Field label="IPv4" htmlFor="lk-method">
+                <Select id="lk-method" value={d.method} onChange={(e) => set({ method: e.target.value as "none" | "static" | "dhcp" })}>
+                  <option value="none">No address</option>
+                  <option value="static">Static</option>
+                  <option value="dhcp">From DHCP</option>
+                </Select>
+              </Field>
+            )}
+            {!ipFrom && d.method === "static" && (
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Addresses" htmlFor="lk-addresses" error={err("addresses")} hint="Comma-separated">
                   <Input id="lk-addresses" className="addr" value={d.addresses} placeholder="192.0.2.10/24" onChange={(e) => set({ addresses: e.target.value })} />
@@ -383,7 +389,7 @@ function LinkDialog({ server: s, facts, readiness: r, open, onClose }: { server:
             <Button type="button" variant="secondary" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={prepare.isPending} disabled={!d.name.trim() || d.members.length === 0}>
+            <Button type="submit" variant="primary" loading={prepare.isPending} disabled={!d.name.trim() || d.members.length === 0 || withIp.length > 1}>
               Prepare change
             </Button>
           </DialogFooter>

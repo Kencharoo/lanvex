@@ -1317,6 +1317,7 @@ def test_validate_link():
         "method": "static",
         "addresses": ["10.12.0.1/24"],
         "gateway": None,
+        "ip_from": None,
     }
     bond = h.validate_link(
         link_req(name="bond0", type="bond", members=["eth2", "eth3"], method="dhcp", addresses=[])
@@ -1433,6 +1434,107 @@ def test_link_plan_create_and_remove(tmp_path, monkeypatch):
     (tmp_path / "links.json").write_text(h.render_links({}))
     with pytest.raises(h.Refused, match="IP settings of its own"):
         h.link_plan(h.validate_link(link_req()))
+
+
+def test_link_takes_over_a_members_netplan_settings(tmp_path, monkeypatch):
+    netplan = tmp_path / "netplan"
+    netplan.mkdir()
+    lab = (
+        "# the lab's network\n"
+        "network:\n"
+        "  version: 2\n"
+        "  renderer: networkd\n"
+        "  ethernets:\n"
+        "    eth0:\n"
+        "      addresses: [172.30.0.11/24]\n"
+        "      routes:\n"
+        "        - to: default\n"
+        "          via: 172.30.0.1\n"
+        "      nameservers:\n"
+        "        addresses: [172.30.0.1]\n"
+        "      mtu: 1450\n"
+        "    eth1: {}\n"
+    )
+    (netplan / "50-lab.yaml").write_text(lab)
+    monkeypatch.setattr(h, "NETPLAN_DIR", str(netplan))
+    monkeypatch.setattr(h, "LINKS_MANIFEST", str(tmp_path / "links.json"))
+    monkeypatch.setattr(h, "link_members_free", lambda change: None)
+    monkeypatch.setattr(h, "link_backend", lambda members: "netplan")
+    monkeypatch.setattr(
+        h,
+        "link_takeover_state",
+        lambda m: {"method": "static", "addresses": ["172.30.0.11/24"], "gateway": "172.30.0.1"},
+    )
+    real_read = h.read_text
+    monkeypatch.setattr(
+        h,
+        "read_text",
+        lambda p: "02:42:ac:1e:00:0b\n" if p == "/sys/class/net/eth0/address" else real_read(p),
+    )
+    monkeypatch.setattr(
+        h.os.path, "exists", lambda p, real=os.path.exists: False if p.startswith("/sys/") else real(p)
+    )
+    change = h.validate_link(
+        {"action": "create", "name": "br0", "type": "bridge", "members": ["eth0", "eth1"], "ip_from": "eth0"}
+    )
+    plan = h.link_plan(change)
+    link_file, member_file = str(netplan / "61-lxlink-br0.yaml"), str(netplan / "50-lab.yaml")
+    assert [(f["path"], f["action"]) for f in plan["files"]] == [
+        (link_file, "create"),
+        (member_file, "modify"),
+        (str(tmp_path / "links.json"), "create"),
+    ]
+    br0 = yaml.safe_load(plan["_write"][link_file])["network"]["bridges"]["br0"]
+    assert br0 == {
+        "interfaces": ["eth0", "eth1"],
+        "parameters": {"stp": False},
+        "addresses": ["172.30.0.11/24"],
+        "routes": [{"to": "default", "via": "172.30.0.1"}],
+        "nameservers": {"addresses": ["172.30.0.1"]},
+        "macaddress": "02:42:ac:1e:00:0b",
+    }
+    member = plan["_write"][member_file]
+    assert member.startswith("# the lab's network\n")  # the rest of the file as it was
+    assert yaml.safe_load(member)["network"]["ethernets"] == {"eth0": {"mtu": 1450}, "eth1": {}}
+    # The manifest lists only Lanvex's own file: removing the bridge never deletes the member's.
+    manifest = json.loads(plan["_write"][str(tmp_path / "links.json")])["links"]["br0"]
+    assert manifest["files"] == [link_file] and manifest["ip_from"] == "eth0"
+    assert change["method"] == "static" and change["gateway"] == "172.30.0.1"  # what the check expects
+    assert plan["_link"]["ip_from"] == "eth0" and "keeps eth0's MAC address" in plan["warnings"][0]
+
+    (netplan / "50-lab.yaml").write_text(lab.replace("      addresses: [172.30.0.11/24]\n", ""))
+    (netplan / "50-lab.yaml").write_text("network:\n  version: 2\n  ethernets:\n    eth0: {}\n    eth1: {}\n")
+    with pytest.raises(h.Refused, match="no IP settings in netplan"):
+        h.link_plan(h.validate_link(change | {"method": "none", "addresses": [], "gateway": None}))
+
+
+def test_link_keyfiles_take_over_a_members_profile():
+    change = h.validate_link(
+        {"action": "create", "name": "br0", "type": "bridge", "members": ["eth0"], "ip_from": "eth0"}
+    )
+    moved = {
+        "ipv4": h.keyfile_section_lines(KEYFILE, "ipv4"),
+        "ipv6": h.keyfile_section_lines(KEYFILE, "ipv6"),
+        "mac": "02:42:ac:1e:00:0c",
+    }
+    out = h.render_link_keyfiles(change, {"br0": "u-br", "eth0": "u-eth0"}, moved)
+    bridge = out[os.path.join(h.NM_KEYFILE_DIR, "lxlink-br0.nmconnection")]
+    assert "[ethernet]\ncloned-mac-address=02:42:ac:1e:00:0c\n" in bridge
+    assert "\n[ipv4]\n" + "\n".join(moved["ipv4"]) + "\n" in bridge
+    assert moved["ipv4"][0].startswith("method=") and "method=disabled" in moved["ipv6"]
+
+
+@pytest.mark.parametrize(
+    "req, message",
+    [
+        ({"ip_from": "eth9"}, "one of the members"),
+        ({"ip_from": "eth0", "method": "dhcp"}, "give it no method"),
+    ],
+)
+def test_validate_link_takeover_rejects(req, message):
+    base = {"action": "create", "name": "br0", "type": "bridge", "members": ["eth0"]}
+    with pytest.raises(h.Refused, match=message):
+        h.validate_link(base | req)
 
 
 # ---- Kea ---------------------------------------------------------------------------------------------------

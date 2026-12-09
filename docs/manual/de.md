@@ -275,7 +275,9 @@ festzuhalten.
 
 *Add bridge or bond* legt eine Bridge oder einen Bond aus Schnittstellen ohne Adressen an (ungenutzte
 Netzwerkports): Mitglieder, Bond-Modus (active-backup funktioniert mit jedem Switch; 802.3ad braucht
-LACP an den Switchports) und IPv4 (keine, statisch oder DHCP). Das läuft als Änderung wie jede andere.
+LACP an den Switchports) und IPv4 (keine, statisch oder DHCP). Ein Mitglied darf Adressen haben, auch
+das, über das Lanvex verbindet: Bridge oder Bond übernehmen dann seine IP-Einstellungen und
+MAC-Adresse (ein Server mit einem Port wird zum VM-Host). Das läuft als Änderung wie jede andere.
 Von Lanvex angelegte Bridges und Bonds stehen auf der Serverseite und lassen sich wieder entfernen.
 
 Referenz: [changes.md](../changes.md).

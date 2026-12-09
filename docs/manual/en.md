@@ -264,8 +264,10 @@ result.
 
 *Add bridge or bond* creates one from interfaces without addresses (unused network ports): members,
 bond mode (active-backup works with any switch; 802.3ad needs LACP on the switch ports), and IPv4 (none,
-static or DHCP). It runs as a change like any other. Bridges and bonds Lanvex created are listed on the
-server page and can be removed again.
+static or DHCP). One member may have addresses, also the one Lanvex connects through: the bridge or
+bond then takes over its IP settings and MAC address (a one-port server becoming a VM host). It runs as
+a change like any other. Bridges and bonds Lanvex created are listed on the server page and can be
+removed again.
 
 Reference: [changes.md](../changes.md).
 

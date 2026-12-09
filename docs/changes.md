@@ -46,6 +46,9 @@ does every option of the first stanza it does not manage (`mtu`, `pre-up` comman
 - **Addresses:** the first address in the first `inet` stanza, each further one in a stanza of its own
   (`iface eth1 inet static` with only `address`), as interfaces(5) describes. IPv6 the same way in
   `inet6` stanzas; *automatic* is `inet6 auto`, *link-local only* `inet6 auto` with `accept_ra 0`.
+  Automatic means router advertisements only: ifupdown's DHCPv6 (`dhcp 1`, `inet6 dhcp`) runs
+  `dhclient -1`, which fails the interface on networks without a DHCPv6 server, so Lanvex does not
+  use it.
 - **Static routes:** `up ip route replace <network> via <next hop> [metric <n>] dev <interface>` with a
   matching `down ip route del` line. Route lines written another way (`up route add -net …`) are left
   alone, but a change that sets routes is refused until they are rewritten like this.
@@ -296,8 +299,21 @@ applied finishes, including its verification and rollback.
 addresses (a server's unused network ports), as a change like any other: previewed, approved, applied
 behind the rollback timer, verified, and confirmed or rolled back.
 
-- **Members** must be Ethernet interfaces in no other bridge or bond, with no address and no VLAN on
-  them; the interface Lanvex connects through never is one. Their own configuration is not edited.
+- **Members** must be Ethernet interfaces in no other bridge or bond, with no VLAN on them and, apart
+  from the one below, no address. Their own configuration is not edited.
+- **Taking over a member's settings** (since 1.4): one member may have addresses, the interface Lanvex
+  connects through included. Its IP settings (IPv4 and IPv6, gateway, DNS, static routes) move to the
+  bridge or bond, which also takes its MAC address, so DHCP leases and neighbours' ARP entries stay
+  valid. This is how a server with one network port becomes a host for virtual machines. Connections
+  through the interface pause for a moment; the checks then expect its addresses on the bridge or bond,
+  none on the member, and Lanvex reaching the server again, or the server restores its configuration.
+  Where the settings come from:
+
+  | | Moved |
+  |---|---|
+  | netplan | The member's keys for addresses, DHCP, routes, gateways, DNS and IPv6, out of the file that defines it (the rest of that file stays as it is) |
+  | NetworkManager | The [ipv4] and [ipv6] sections of the member's profile, copied into the bridge's; the member's own profile is left as it is, and Lanvex's port profile wins over it |
+  | ifupdown | The member's stanzas, which become one `manual` stanza (its `mtu` stays there); route lines naming the member name the bridge or bond |
 - **Bond modes:** active-backup (the default; works with any switch), 802.3ad (LACP; the switch ports
   must be set up for it), balance-alb, balance-tlb, balance-xor, balance-rr, broadcast. Bridges have
   spanning tree off unless chosen.
@@ -314,7 +330,8 @@ behind the rollback timer, verified, and confirmed or rolled back.
 - **Checked:** the bridge or bond exists, every member is in it, and it has the requested addresses
   (or a DHCP lease within 45 seconds).
 - **Removing** one Lanvex created (*Bridges and bonds by Lanvex*, *Remove…*) deletes its files and the
-  interface and frees the members. Refused while it carries Lanvex's connection or a VLAN.
+  interface and frees the members; its addresses go with it, also those it took over. Refused while it
+  carries Lanvex's connection or a VLAN.
 
 ## What the helper does as root
 

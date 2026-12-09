@@ -594,6 +594,19 @@ class LinkRequest(ApiModel):
     method: Literal["none", "static", "dhcp"] = "none"
     addresses: list[str] = Field(default_factory=list, max_length=32)
     gateway: str | None = None
+    # A member whose IP settings (IPv4, IPv6, DNS, routes) and MAC address the bridge or bond takes over.
+    ip_from: str | None = None
+
+    @model_validator(mode="after")
+    def _ip_from(self) -> "LinkRequest":
+        if self.ip_from is not None:
+            if self.ip_from not in self.members:
+                raise ValueError(f"{self.ip_from} is not one of the members.")
+            if self.method != "none" or self.addresses or self.gateway:
+                raise ValueError(
+                    f"The {self.type or 'link'} takes {self.ip_from}'s IP settings: give it none of its own."
+                )
+        return self
 
     @field_validator("name")
     @classmethod
@@ -658,7 +671,7 @@ class LinkRequest(ApiModel):
     def helper_payload(self) -> dict[str, Any]:
         if self.action == "remove":
             return {"kind": "link", "action": "remove", "name": self.name}
-        return {"kind": "link", **self.model_dump(exclude={"kind"})}
+        return {"kind": "link", **self.model_dump(exclude={"kind"} if self.ip_from else {"kind", "ip_from"})}
 
 
 def _kind(v: Any) -> str:

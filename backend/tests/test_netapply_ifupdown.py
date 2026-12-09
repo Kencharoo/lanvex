@@ -5,6 +5,7 @@ apply the same changes on a Debian 12 host, and ifupdown's own parser checks the
 """
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -211,6 +212,59 @@ def test_bridges_and_bonds_need_no_extra_packages() -> None:
     text = h.render_link_ifupdown(bond)
     assert "iface bond0 inet manual" in text and "type bond mode 802.3ad miimon 100" in text
     assert "pre-up ip link set eth2 down && ip link set eth2 master bond0 && ip link set eth2 up" in text
+
+
+def test_a_bridge_takes_over_the_members_stanzas(etc: Path) -> None:
+    path, member, stanzas = h.link_takeover_ifupdown("eth0", "br0")
+    assert path == str(etc / "interfaces")
+    assert diff(DEBIAN.replace("/etc/network/interfaces.d", str(etc / "interfaces.d")), member) == [
+        "-iface eth0 inet static",
+        "-    # Docker pre-assigns the same address; clear it so ifupdown owns the configuration.",
+        "-    pre-up ip addr flush dev eth0 || true",
+        "-    address 172.30.0.15/24",
+        "-    gateway 172.30.0.1",
+        "-    up ip route replace 10.50.0.0/16 via 172.30.0.254 dev eth0",
+        "-    down ip route del 10.50.0.0/16 via 172.30.0.254 dev eth0 || true",
+        "+iface eth0 inet manual",
+    ]  # its mtu line stays, under the manual stanza
+    assert "iface eth0 inet manual\n    mtu 1450\n\nauto eth1" in member
+    change = h.validate_link(
+        {"action": "create", "name": "br0", "type": "bridge", "members": ["eth0", "eth1"], "ip_from": "eth0"}
+    )
+    text = h.render_link_ifupdown(change, {"stanzas": stanzas, "mac": "02:42:ac:1e:00:0f"})
+    assert text.split("\n")[2:] == [
+        "auto br0",
+        "iface br0 inet static",
+        "    pre-up [ -e /sys/class/net/br0 ] || ip link add br0 address 02:42:ac:1e:00:0f type bridge",
+        "    pre-up ip link set eth0 master br0 && ip link set eth0 up",
+        "    pre-up ip link set eth1 master br0 && ip link set eth1 up",
+        "    pre-up ip addr flush dev br0 || true",
+        "    address 172.30.0.15/24",
+        "    gateway 172.30.0.1",
+        "    up ip route replace 10.50.0.0/16 via 172.30.0.254 dev br0",
+        "    down ip route del 10.50.0.0/16 via 172.30.0.254 dev br0 || true",
+        "    post-down ip link delete br0",
+        "",
+    ]
+    with pytest.raises(h.Refused, match="no IP settings"):
+        h.link_takeover_ifupdown("eth1", "br0")  # inet manual: nothing to move
+
+
+@pytest.mark.skipif(shutil.which("ifup") is None, reason="ifupdown is not installed here")
+def test_ifupdown_parses_a_takeover(etc: Path) -> None:
+    path, member, stanzas = h.link_takeover_ifupdown("eth0", "br0")
+    change = h.validate_link(
+        {"action": "create", "name": "br0", "type": "bridge", "members": ["eth0"], "ip_from": "eth0"}
+    )
+    link = h.render_link_ifupdown(change, {"stanzas": stanzas, "mac": "02:42:ac:1e:00:0f"})
+    for text in (member, member + "\n" + link):
+        r = subprocess.run(
+            ["ifup", "--no-act", "--force", "--interfaces=/dev/stdin", "br0"] if "br0" in text else ["true"],
+            input=text,
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stderr
 
 
 def test_a_member_with_addresses_of_its_own_is_refused(etc: Path) -> None:

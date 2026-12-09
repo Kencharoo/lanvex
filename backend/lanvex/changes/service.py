@@ -230,7 +230,9 @@ def summarize_link(r: LinkRequest, before: dict[str, Any]) -> str:
     what = f"{r.type} {r.name} of {', '.join(r.members)}"
     if r.type == "bond":
         what += f", {r.mode}"
-    if r.method == "static":
+    if r.ip_from:
+        what += f": the IP settings of {r.ip_from}"
+    elif r.method == "static":
         what += ": static " + ", ".join(r.addresses) + (f" gateway {r.gateway}" if r.gateway else "")
     elif r.method == "dhcp":
         what += ": DHCP"
@@ -705,7 +707,13 @@ class ChangeService:
                     f"{m} cannot become a member: only Ethernet interfaces that are in no other bridge or bond.",
                     fields={"members": [f"{m} is not free."]},
                 )
-            used = [a.address for a in i.addresses if a.scope != "link"]
+            vlans = sorted(x.name for x in facts.interfaces if x.parent == m and x.kind == "vlan")
+            if vlans:
+                raise ValidationFailed(
+                    f"{m} carries {', '.join(vlans)}.", fields={"members": [f"{m} carries VLANs."]}
+                )
+            # The member whose settings the link takes over keeps its addresses until they move with it.
+            used = [] if m == req.ip_from else [a.address for a in i.addresses if a.scope != "link"]
             if mgmt & {a.split("/")[0] for a in used}:
                 raise ValidationFailed(
                     f"Lanvex connects to {s.name} through {m}. It does not become a member.",
@@ -713,15 +721,23 @@ class ChangeService:
                 )
             if used:
                 raise ValidationFailed(
-                    f"{m} has addresses ({', '.join(used)}). Only interfaces without addresses become members.",
+                    f"{m} has addresses ({', '.join(used)}). Only interfaces without addresses become members, "
+                    "apart from the one whose IP settings the bridge or bond takes over.",
                     fields={"members": [f"{m} has addresses."]},
                 )
-            vlans = sorted(x.name for x in facts.interfaces if x.parent == m and x.kind == "vlan")
-            if vlans:
-                raise ValidationFailed(
-                    f"{m} carries {', '.join(vlans)}.", fields={"members": [f"{m} carries VLANs."]}
-                )
         warnings = []
+        if req.ip_from:
+            source = present[req.ip_from]
+            if not any(a.scope != "link" for a in source.addresses):
+                raise ValidationFailed(
+                    f"{req.ip_from} has no addresses to move.",
+                    fields={"members": [f"{req.ip_from} has no addresses."]},
+                )
+            if mgmt & {a.address.split("/")[0] for a in source.addresses}:
+                warnings.append(
+                    f"Lanvex's connection to {s.name} moves from {req.ip_from} to {req.name}. If the server cannot "
+                    "be reached afterwards, it restores its configuration itself."
+                )
         if req.method == "dhcp":
             warnings.append(
                 f"{req.name} asks for an address by DHCP; the check waits up to 45 seconds for one."

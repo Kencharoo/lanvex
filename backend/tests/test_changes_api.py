@@ -1357,6 +1357,32 @@ async def test_a_bridge_created_and_removed(
     assert (await admin.get(f"/api/v1/servers/{ready_server}/changes/readiness")).json()["links"] == []
 
 
+async def test_a_bridge_takes_over_the_interface_lanvex_connects_through(
+    admin: httpx.AsyncClient, ready_server: str, fake: FakeServer
+) -> None:
+    free_interface(fake)
+    assert (await admin.post(f"/api/v1/servers/{ready_server}/collect")).status_code == 200
+    body = {"kind": "link", "name": "br9", "type": "bridge", "members": ["eth0", "eth2"], "ip_from": "eth0"}
+    r = await admin.post(f"/api/v1/servers/{ready_server}/changes", json=body)
+    assert r.status_code == 201, r.text
+    c = r.json()
+    assert c["summary"] == "New bridge br9 of eth0, eth2: the IP settings of eth0"
+    warnings = c["preview"]["warnings"]
+    assert any("Lanvex's connection to web-01 moves from eth0 to br9" in w for w in warnings), warnings
+    plan = next(p for cmd, p in fake.calls if cmd == Cmd.HELPER_PLAN)
+    assert plan["ip_from"] == "eth0" and plan["method"] == "none" and plan["members"] == ["eth0", "eth2"]
+    await admin.post(f"/api/v1/changes/{c['id']}/cancel")
+
+    for bad, message in (
+        (body | {"ip_from": "eth2"}, "Lanvex connects to web-01 through eth0"),  # without moving its settings
+        (body | {"ip_from": "eth5"}, "not one of the members"),
+        (body | {"method": "dhcp"}, "give it none of its own"),
+        (body | {"members": ["eth2"], "ip_from": "eth2"}, "eth2 has no addresses to move"),
+    ):
+        r = await admin.post(f"/api/v1/servers/{ready_server}/changes", json=bad)
+        assert r.status_code == 422 and message in r.text, (bad, r.text)
+
+
 @pytest.mark.parametrize(
     ("body", "field", "message"),
     [

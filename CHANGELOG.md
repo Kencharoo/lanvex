@@ -42,6 +42,11 @@
   interface's whole list now (before, IPv6 servers already there were kept). On NetworkManager they go
   into the profile's IPv6 settings, so the interface needs IPv6 on. The check after the change reads
   IPv4 and IPv6 servers.
+- **Bridges and bonds that take over a member's IP settings**, also of the interface Lanvex connects
+  through: its addresses, gateway, DNS, routes and IPv6 move to the bridge or bond, which keeps its MAC
+  address. Checked like any change, Lanvex reaching the server through the bridge included, and rolled
+  back otherwise. On netplan, NetworkManager and ifupdown
+  ([docs/changes.md](docs/changes.md#bridges-and-bonds)).
 - **More of the documentation edited in Lanvex**: a prefix's tenant and where it is used (a region,
   site group, site or location, not only a site); an IP address's role, tenant, DNS name, description
   and NAT inside address (*Edit…*); **devices added** (*Devices, Add device*: name, role, device type,

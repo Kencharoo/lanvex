@@ -8,6 +8,7 @@ tests. These tests change only lab containers.
 """
 
 import hashlib
+import json
 import os
 import subprocess
 from collections.abc import AsyncIterator
@@ -486,6 +487,84 @@ async def test_a_bond(lab, host: str) -> None:  # type: ignore[no-untyped-def]
         assert sorted(sh(host, "cat /sys/class/net/lxbond1/bonding/slaves").split()) == ["lxv0", "lxv1"]
     finally:
         drop_links(host)
+
+
+MGMT = {"lab-netplan": "172.30.0.11/24", "lab-nm": "172.30.0.12/24", "lab-debian": "172.30.0.15/24"}
+
+
+def give_back_eth0(host: str) -> None:
+    """Undo a bridge that took over eth0, from outside the network: the files back, eth0 with its address."""
+    sh(
+        host,
+        "systemctl stop 'lanvex-rollback-*.timer' 2>/dev/null; ip link set eth0 nomaster 2>/dev/null; "
+        "ip link del lxbr1 2>/dev/null; rm -f /etc/netplan/61-lxlink-* /etc/network/interfaces.d/10-lxlink-* "
+        "/etc/NetworkManager/system-connections/lxlink-* /etc/lanvex/links.json; true",
+    )
+    reset(host)
+    if host == "lab-debian":
+        sh(host, "ifdown --force eth0 >/dev/null 2>&1; ifup --force eth0")
+    elif host == "lab-nm":
+        sh(host, "nmcli connection up lab-uplink >/dev/null")
+    assert ipv4(host, "eth0") == [MGMT[host]], sh(host, "ip -br address")
+
+
+@pytest.mark.parametrize("host", ["lab-netplan", "lab-nm", "lab-debian"])
+async def test_a_bridge_takes_over_the_interface_lanvex_connects_through(lab, host: str) -> None:  # type: ignore[no-untyped-def]
+    """The usual way to make a one-port server a VM host: its interface joins a bridge, which takes over
+    its addresses, gateway, DNS and MAC address. Lanvex must reach the server through the bridge."""
+    if host == "lab-debian" and not debian():
+        pytest.skip("lab-debian is not running")
+    api, runner = lab
+    mac = sh(host, "cat /sys/class/net/eth0/address").strip()
+    request = {"kind": "link", "name": "lxbr1", "type": "bridge", "members": ["eth0"], "ip_from": "eth0"}
+    try:
+        s = await ready(api, host)
+        done = await run(api, runner, s, request)
+        assert done["status"] == "succeeded", done
+        assert sh(host, "readlink /sys/class/net/eth0/master").strip().endswith("/lxbr1")
+        assert ipv4(host, "lxbr1") == [MGMT[host]] and ipv4(host, "eth0") == []
+        assert "via 172.30.0.1" in default_via(host, "lxbr1")
+        assert sh(host, "cat /sys/class/net/lxbr1/address").strip() == mac
+        checks = {c["id"]: c for c in done["checks"]}
+        assert checks["moved"]["ok"] and checks["addresses"]["ok"], checks
+    finally:
+        give_back_eth0(host)
+
+    # Rolled back (as when a check fails or Lanvex loses the server): eth0 has it all back.
+    before = {
+        p: sha(host, p)
+        for p in sh(
+            host,
+            "ls /etc/netplan/*.yaml /etc/network/interfaces "
+            "/etc/NetworkManager/system-connections/*.nmconnection 2>/dev/null; true",
+        ).split()
+    }
+    plan = helper_call(host, "plan", request)
+    cid = hashlib.sha256(os.urandom(8)).hexdigest()[:32]
+    expect = {"backend": plan["backend"], "files": {f["path"]: f["sha256"] for f in plan["files"]}}
+    try:
+        applied = helper_call(host, "apply", request | {"id": cid, "rollback_seconds": 120, "expect": expect})
+        assert applied["state"] == "applied", applied
+        assert ipv4(host, "lxbr1") == [MGMT[host]]
+        helper_call(host, "rollback", {"id": cid})
+        assert ipv4(host, "eth0") == [MGMT[host]], sh(host, "ip -br address")
+        assert sh(host, "test -e /sys/class/net/lxbr1 && echo there || echo gone").strip() == "gone"
+        assert "via 172.30.0.1" in default_via(host, "eth0")
+        assert {p: sha(host, p) for p in before} == before
+    finally:
+        give_back_eth0(host)
+
+
+def helper_call(host: str, command: str, payload: dict[str, Any]) -> dict[str, Any]:
+    r = subprocess.run(
+        ["docker", "exec", "-i", host, HELPER, command],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert r.returncode == 0, r.stderr or r.stdout
+    return json.loads(r.stdout)
 
 
 def routes(host: str, iface: str) -> str:

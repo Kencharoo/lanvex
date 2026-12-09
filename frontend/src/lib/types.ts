@@ -684,6 +684,8 @@ export interface LinkRequestBody {
   method?: "none" | "static" | "dhcp";
   addresses?: string[];
   gateway?: string | null;
+  /** The member whose IP settings (and MAC address) the bridge or bond takes over. */
+  ip_from?: string | null;
 }
 
 /** A bridge or bond Lanvex created on a server. */

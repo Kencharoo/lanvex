@@ -1687,6 +1687,17 @@ def validate_link(req: dict) -> dict:
         raise Refused("invalid_request", "Addresses and a gateway need the static method.")
     if gw is not None and not any(gw in a.network for a in addresses):
         raise Refused("invalid_request", "The gateway %s is not inside any of the networks." % gw)
+    ip_from = req.get("ip_from")
+    if ip_from is not None:
+        ip_from = check_interface(ip_from)
+        if ip_from not in members:
+            raise Refused("invalid_request", "ip_from must be one of the members.")
+        if method != "none" or addresses or gw:
+            raise Refused(
+                "invalid_request",
+                "With ip_from the %s takes %s's IP settings: give it no method, addresses or gateway."
+                % (kind, ip_from),
+            )
     return {
         "action": "create",
         "name": name,
@@ -1697,6 +1708,7 @@ def validate_link(req: dict) -> dict:
         "method": method,
         "addresses": [str(a) for a in addresses],
         "gateway": str(gw) if gw else None,
+        "ip_from": ip_from,
     }
 
 
@@ -1717,7 +1729,7 @@ def link_members_free(change: dict) -> None:
             for a in link.get("addr_info", [])
             if a.get("scope") == "global"
         ]
-        if addrs:
+        if addrs and m != change.get("ip_from"):
             raise Refused(
                 "unsupported",
                 "%s has addresses (%s). Only interfaces without addresses become members."
@@ -1729,14 +1741,17 @@ def link_members_free(change: dict) -> None:
                 raise Refused("unsupported", "%s carries the VLAN interface %s." % (m, link.get("ifname")))
 
 
-def render_link_netplan(change: dict, member_ids: dict) -> str:
-    """member_ids: member -> its netplan ID where another file defines it, else None (defined here)."""
+def render_link_netplan(change: dict, member_ids: dict, moved: dict | None = None) -> str:
+    """member_ids: member -> its netplan ID where another file defines it, else None (defined here).
+    moved: the IP settings taken over from the member named by ip_from (with the MAC address it keeps)."""
     defn = {"interfaces": [member_ids.get(m) or m for m in change["members"]]}
     if change["type"] == "bond":
         defn["parameters"] = {"mode": change["mode"], "mii-monitor-interval": 100}
     else:
         defn["parameters"] = {"stp": bool(change["stp"])}
-    if change["method"] == "static":
+    if moved is not None:
+        defn.update(moved)
+    elif change["method"] == "static":
         defn["addresses"] = list(change["addresses"])
         if change["gateway"]:
             defn["routes"] = [{"to": "default", "via": change["gateway"]}]
@@ -1750,8 +1765,9 @@ def render_link_netplan(change: dict, member_ids: dict) -> str:
     return "# " + MANAGED + "\n" + dump_netplan({"network": network})
 
 
-def render_link_keyfiles(change: dict, uuids: dict) -> dict:
-    """{path: text} for the bridge or bond profile and one port profile per member."""
+def render_link_keyfiles(change: dict, uuids: dict, moved: dict | None = None) -> dict:
+    """{path: text} for the bridge or bond profile and one port profile per member. moved: the [ipv4]
+    and [ipv6] lines of the profile of the member named by ip_from, and its MAC address."""
     name, kind = change["name"], change["type"]
     head = [
         "# " + MANAGED,
@@ -1765,12 +1781,17 @@ def render_link_keyfiles(change: dict, uuids: dict) -> dict:
         head += ["[bond]", "mode=" + change["mode"], "miimon=100", ""]
     else:
         head += ["[bridge]", "stp=" + ("true" if change["stp"] else "false"), ""]
-    ipv4 = {"none": "disabled", "static": "manual", "dhcp": "auto"}[change["method"]]
-    head += ["[ipv4]", "method=" + ipv4]
-    head += ["address%d=%s" % (i, a) for i, a in enumerate(change["addresses"], 1)]
-    if change["gateway"]:
-        head.append("gateway=" + change["gateway"])
-    head += ["", "[ipv6]", "method=disabled", ""]
+    if moved is not None:
+        head += ["[ethernet]", "cloned-mac-address=" + moved["mac"], ""]
+        head += ["[ipv4]"] + (moved["ipv4"] or ["method=disabled"]) + [""]
+        head += ["[ipv6]"] + (moved["ipv6"] or ["method=disabled"]) + [""]
+    else:
+        ipv4 = {"none": "disabled", "static": "manual", "dhcp": "auto"}[change["method"]]
+        head += ["[ipv4]", "method=" + ipv4]
+        head += ["address%d=%s" % (i, a) for i, a in enumerate(change["addresses"], 1)]
+        if change["gateway"]:
+            head.append("gateway=" + change["gateway"])
+        head += ["", "[ipv6]", "method=disabled", ""]
     out = {os.path.join(NM_KEYFILE_DIR, LINK_PROFILE + name + ".nmconnection"): "\n".join(head)}
     for m in change["members"]:
         port = LINK_PROFILE + name + "-" + m
@@ -1816,20 +1837,30 @@ def link_backend(members: list) -> str:
     )
 
 
-def render_link_ifupdown(change: dict) -> str:
+def render_link_ifupdown(change: dict, moved: dict | None = None) -> str:
     """The bridge or bond as ifupdown stanzas that create it with ip(8), so neither bridge-utils nor
-    ifenslave is needed; deleting the link on the way down frees its members."""
+    ifenslave is needed; deleting the link on the way down frees its members. moved: the stanzas taken
+    over from the member named by ip_from ({"stanzas": [[header words], [option lines]]...], "mac"})."""
     name = change["name"]
+    mac = " address %s" % moved["mac"] if moved else ""
     if change["type"] == "bridge":
-        create = "ip link add %s type bridge%s" % (name, " stp_state 1" if change["stp"] else "")
+        create = "ip link add %s%s type bridge%s" % (name, mac, " stp_state 1" if change["stp"] else "")
     else:
-        create = "ip link add %s type bond mode %s miimon 100" % (name, change["mode"])
-    method = {"none": "manual", "static": "static", "dhcp": "dhcp"}[change["method"]]
+        create = "ip link add %s%s type bond mode %s miimon 100" % (name, mac, change["mode"])
+    if moved:
+        stanzas = list(moved["stanzas"])
+        if not any(h[2] == "inet" for h, _ in stanzas):  # IPv6 only: the link still needs its inet stanza
+            stanzas.insert(0, (["iface", name, "inet", "manual"], []))
+        first = next(i for i, (h, _) in enumerate(stanzas) if h[2] == "inet")
+        stanzas.insert(0, stanzas.pop(first))
+    else:
+        method = {"none": "manual", "static": "static", "dhcp": "dhcp"}[change["method"]]
+        stanzas = [(["iface", name, "inet", method], [])]
     lines = [
         "# " + MANAGED,
         "",
         "auto %s" % name,
-        "iface %s inet %s" % (name, method),
+        "iface %s inet %s" % (name, stanzas[0][0][3]),
         "    pre-up [ -e /sys/class/net/%s ] || %s" % (name, create),
     ]
     for m in change["members"]:
@@ -1840,14 +1871,101 @@ def render_link_ifupdown(change: dict) -> str:
             )
         else:
             lines.append("    pre-up ip link set %s master %s && ip link set %s up" % (m, name, m))
-    if change["method"] == "static":
+    if moved:
+        lines += ["    " + o for o in stanzas[0][1]]
+    elif change["method"] == "static":
         lines.append("    address %s" % change["addresses"][0])
         if change["gateway"]:
             lines.append("    gateway %s" % change["gateway"])
     lines.append("    post-down ip link delete %s" % name)
-    for a in change["addresses"][1:] if change["method"] == "static" else []:
+    for a in change["addresses"][1:] if change["method"] == "static" and not moved else []:
         lines += ["", "iface %s inet static" % name, "    address %s" % a]
+    for header, options in stanzas[1:]:
+        lines += ["", " ".join(["iface", name] + header[2:])] + ["    " + o for o in options]
     return "\n".join(lines) + "\n"
+
+
+KEEP_ON_MEMBER = ("mtu", "hwaddress")  # link options that stay with the member's manual stanza
+NETPLAN_IP_KEYS = (
+    "addresses",
+    "dhcp4",
+    "dhcp6",
+    "dhcp4-overrides",
+    "dhcp6-overrides",
+    "dhcp-identifier",
+    "gateway4",
+    "gateway6",
+    "routes",
+    "routing-policy",
+    "nameservers",
+    "accept-ra",
+    "ipv6-privacy",
+    "link-local",
+    "ipv6-address-generation",
+    "ipv6-address-token",
+    "ipv6-mtu",
+)
+
+
+def link_takeover_ifupdown(member: str, name: str) -> tuple:
+    """(path, the member's file with its stanzas reduced to one manual stanza, the moved stanzas).
+    Route lines that name the member's device name the bridge or bond instead."""
+    path, lines, mine = ifupdown_find(member)
+    if not mine or all(len(b["words"]) > 3 and b["words"][3] == "manual" for b in mine):
+        raise Refused("unsupported", "%s has no IP settings in ifupdown's files to move." % member)
+    stanzas, kept = [], []
+    dev = re.compile(r"\bdev\s+%s\b" % re.escape(member))
+    for b in mine:
+        if len(b["words"]) < 4 or b["words"][2] not in ("inet", "inet6"):
+            raise Refused(
+                "unsupported", "%s's stanza %s is not one Lanvex can move." % (member, " ".join(b["words"]))
+            )
+        options = []
+        for line in lines[b["start"] + 1 : b["end"]]:
+            if not _okey(line):
+                continue
+            words = line.split()
+            if words[0] in KEEP_ON_MEMBER and b is mine[0]:
+                kept.append(line.strip())
+            else:
+                options.append(dev.sub("dev %s" % name, line.strip()))
+        stanzas.append((b["words"], options))
+    first = mine[0]
+    out = list(lines[: first["start"]]) + ["iface %s inet manual" % member] + ["    " + k for k in kept]
+    gone = set()
+    for b in mine[1:]:
+        gone.update(range(b["start"], b["end"]))
+    for i in range(first["end"], len(lines)):
+        if i not in gone:
+            out.append(lines[i])
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return path, text, stanzas
+
+
+def keyfile_section_lines(text: str, section: str) -> list:
+    """The key lines of one keyfile section, as written."""
+    out, current = [], None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            current = stripped[1:-1]
+        elif current == section and _key(line):
+            out.append(stripped)
+    return out
+
+
+def link_takeover_state(member: str) -> dict:
+    """What the member has now, so the check after the change can expect the same on the link."""
+    addrs = ipv4_addresses(member)
+    static = sorted(a["address"] for a in addrs if not a["dynamic"])
+    dynamic = [a for a in addrs if a["dynamic"]]
+    gateway = None
+    r = run(["ip", "-json", "-4", "route", "show", "default", "dev", member], timeout=15)
+    for route in json.loads(r.stdout or "[]") if r.returncode == 0 else []:
+        gateway = gateway or route.get("gateway")
+    method = "dhcp" if dynamic else ("static" if static else "none")
+    return {"method": method, "addresses": static if method == "static" else [], "gateway": gateway}
 
 
 def ifupdown_member_free(member: str) -> None:
@@ -1913,10 +2031,16 @@ def link_plan(change: dict) -> dict:
         raise Refused("unsupported", "There is already an interface %s on this server." % name)
     link_members_free(change)
     backend = link_backend(change["members"])
-    write = {}
+    source = change.get("ip_from")
+    taken = None
+    if source:  # what the check after the change expects on the link: what the member has now
+        taken = link_takeover_state(source)
+        change.update(taken)
+        mac = read_text("/sys/class/net/%s/address" % source).strip()
+    write, theirs = {}, {}  # Lanvex's own files; another tool's file the member's settings move out of
     if backend == "netplan":
         docs = netplan_docs()
-        ids = {}
+        ids, moved = {}, None
         for m in change["members"]:
             found = netplan_definitions(m, docs)
             if len(found) > 1:
@@ -1924,30 +2048,69 @@ def link_plan(change: dict) -> dict:
             if found:
                 path, section, key = found[0]
                 defn = (docs[path]["network"][section] or {}).get(key) or {}
-                if any(defn.get(k) for k in ("addresses", "dhcp4", "dhcp6", "routes", "gateway4")):
+                if m == source:
+                    moved = {k: copy.deepcopy(defn[k]) for k in NETPLAN_IP_KEYS if k in defn}
+                    rest = {k: v for k, v in defn.items() if k not in NETPLAN_IP_KEYS}
+                    expected = copy.deepcopy(docs[path])
+                    expected["network"][section][key] = rest
+                    text = theirs.get(path, read_text(path))
+                    theirs[path], _ = render_netplan(text, ("network", section, key), defn, rest, expected)
+                elif any(defn.get(k) for k in ("addresses", "dhcp4", "dhcp6", "routes", "gateway4")):
                     raise Refused(
                         "unsupported",
                         "%s has IP settings of its own in %s. Remove them there first."
                         % (m, os.path.basename(path)),
                     )
                 ids[m] = key
+        if source and not moved:
+            raise Refused("unsupported", "%s has no IP settings in netplan's files to move." % source)
+        if moved is not None:
+            moved["macaddress"] = mac
         path = os.path.join(NETPLAN_DIR, "61-%s%s.yaml" % (LINK_PROFILE, name))
-        write[path] = render_link_netplan(change, ids)
+        write[path] = render_link_netplan(change, ids, moved)
         commands = ["netplan generate", "netplan apply"]
     elif backend == "ifupdown":
+        moved = None
         for m in change["members"]:
-            ifupdown_member_free(m)
+            if m == source:
+                path, text, stanzas = link_takeover_ifupdown(m, name)
+                theirs[path] = text
+                moved = {"stanzas": stanzas, "mac": mac}
+            else:
+                ifupdown_member_free(m)
         if change["method"] == "dhcp" and not (which("dhclient") or which("udhcpc") or which("dhcpcd")):
             raise Refused(
                 "unsupported", "ifupdown needs a DHCP client (isc-dhcp-client), which is not installed."
             )
-        write[os.path.join(IFUPDOWN_DIR, "10-%s%s" % (LINK_PROFILE, name))] = render_link_ifupdown(change)
-        commands = ["ifup %s" % name]
+        link_file = os.path.join(IFUPDOWN_DIR, "10-%s%s" % (LINK_PROFILE, name))
+        write[link_file] = render_link_ifupdown(change, moved)
+        commands = (["ifdown --force %s" % source, "ifup --force %s" % source] if source else []) + [
+            "ifup %s" % name
+        ]
     else:
         import uuid as uuidlib  # noqa: PLC0415 - only here
 
+        moved = None
+        if source:
+            profile = nm_active_profile(source)
+            if (
+                not profile
+                or not profile["file"].endswith(".nmconnection")
+                or not os.path.isfile(profile["file"])
+            ):
+                raise Refused(
+                    "unsupported",
+                    "%s's settings are not in a NetworkManager keyfile Lanvex can read, so it cannot move them."
+                    % source,
+                )
+            text = read_text(profile["file"])
+            moved = {
+                "ipv4": keyfile_section_lines(text, "ipv4"),
+                "ipv6": keyfile_section_lines(text, "ipv6"),
+                "mac": mac,
+            }
         uuids = {k: str(uuidlib.uuid4()) for k in [name, *change["members"]]}
-        write = render_link_keyfiles(change, uuids)
+        write = render_link_keyfiles(change, uuids, moved)
         commands = ["nmcli connection load %s" % p for p in write] + [
             "nmcli connection up id %s%s" % (LINK_PROFILE, name)
         ]
@@ -1958,6 +2121,8 @@ def link_plan(change: dict) -> dict:
         "backend": backend,
         "files": sorted(write),
     }
+    if source:
+        links[name]["ip_from"] = source
     files = [
         {
             "path": p,
@@ -1969,6 +2134,18 @@ def link_plan(change: dict) -> dict:
         }
         for p, t in sorted(write.items())
     ]
+    files += [
+        {
+            "path": p,
+            "label": "%s's IP settings, moved to %s" % (source, name),
+            "before": read_text(p),
+            "after": t,
+            "sha256": sha256_file(p),
+            "action": "modify",
+        }
+        for p, t in sorted(theirs.items())
+    ]
+    write.update(theirs)
     files.append(
         {
             "path": LINKS_MANIFEST,
@@ -1981,7 +2158,12 @@ def link_plan(change: dict) -> dict:
     )
     write[LINKS_MANIFEST] = render_links(links)
     warnings = []
-    if change["method"] == "none":
+    if source:
+        warnings.append(
+            "%s's IP settings move to %s, which keeps %s's MAC address; connections through %s pause "
+            "for a moment." % (source, name, source, source)
+        )
+    elif change["method"] == "none":
         warnings.append("%s gets no address: it carries traffic, the server does not use it." % name)
     return {
         "backend": backend,
@@ -1991,7 +2173,7 @@ def link_plan(change: dict) -> dict:
         "_write": write,
         "_delete": [],
         "_changed": True,
-        "_link": {"name": name, "members": change["members"], "existed": False},
+        "_link": {"name": name, "members": change["members"], "existed": False, "ip_from": source},
     }
 
 
@@ -1999,10 +2181,16 @@ def link_apply(plan: dict) -> None:
     os.makedirs(os.path.dirname(LINKS_MANIFEST), mode=0o755, exist_ok=True)
     if plan["backend"] == "ifupdown" and plan["_link"]["existed"]:
         run(["ifdown", "--force", plan["_link"]["name"]], timeout=60)  # while its stanza is still there
+    if plan["backend"] == "ifupdown" and plan["_link"].get("ip_from"):
+        run(["ifdown", "--force", plan["_link"]["ip_from"]], timeout=60)  # with the settings it had
     for path in plan["_delete"]:
         if os.path.exists(path):
             os.unlink(path)
     for path, text in plan["_write"].items():
+        if os.path.exists(path):  # the member's file, whose settings moved: as it was, apart from them
+            st = os.stat(path)
+            atomic_write(path, text.encode("utf-8"), st.st_mode & 0o7777, st.st_uid, st.st_gid)
+            continue
         readable = path == LINKS_MANIFEST or path.startswith(IFUPDOWN_DIR + "/")
         atomic_write(path, text.encode("utf-8"), 0o644 if readable else 0o600, 0, 0)
     link_activate(plan["backend"], plan["_link"], present=not plan["_link"]["existed"])
@@ -2011,15 +2199,27 @@ def link_apply(plan: dict) -> None:
 def link_activate(backend: str, link: dict, present: bool) -> None:
     """Bring the configuration on disk into effect: the link up with its members, or gone."""
     name = link["name"]
+    source = link.get("ip_from")  # the member whose IP settings the link took over
+    if source and not present and os.path.exists("/sys/class/net/%s" % name):
+        run(["ip", "link", "delete", name], timeout=30)  # first, so the member can have them back
     if backend == "netplan":
         netplan_apply()
     elif backend == "ifupdown":
         if present:
+            if source:
+                run(["ifup", "--force", source], timeout=60)  # its manual stanza: up, without addresses
             # --force: ifupdown may still count it as up from before a rollback deleted it.
             r = run(["ifup", "--force", name], timeout=180)
             if r.returncode != 0:
                 raise Refused(
                     "apply_failed", "ifup %s failed: %s" % (name, (r.stderr or r.stdout).strip()[:500])
+                )
+        elif source:
+            run(["ifdown", "--force", source], timeout=60)
+            r = run(["ifup", "--force", source], timeout=180)
+            if r.returncode != 0:
+                raise Refused(
+                    "apply_failed", "ifup %s failed: %s" % (source, (r.stderr or r.stdout).strip()[:500])
                 )
     else:
         run(["nmcli", "connection", "reload"], timeout=30, check=True)
@@ -2110,6 +2310,15 @@ def link_verify(st: dict) -> list:
 
         ok, detail = _wait_for(lease, 45)
         checks.append({"id": "addresses", "label": "DHCP address on %s" % name, "ok": ok, "detail": detail})
+    source = change.get("ip_from")
+    if source:
+
+        def source_free():
+            left = [a["address"] for a in ipv4_addresses(source)]
+            return (not left, "%s has %s." % (source, ", ".join(left) or "no IPv4 address"))
+
+        ok, detail = _wait_for(source_free, 20)
+        checks.append({"id": "moved", "label": "Addresses moved off %s" % source, "ok": ok, "detail": detail})
     return checks
 
 
