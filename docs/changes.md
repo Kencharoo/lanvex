@@ -341,8 +341,10 @@ behind the rollback timer, verified, and confirmed or rolled back.
   On ifupdown servers `ifup` (also `--no-act`, to check a file), `ifdown --force` and `ip address del`
   for addresses ifdown left behind. For networks also `ip link add`/`delete` for its own VLAN interfaces,
   `dnsmasq --test`, `firewall-cmd --check-config` and `--reload`, `ufw` (its own marked rules),
-  `nft -c`/`-f` for its own table and `nft delete table inet lanvex`, `nft -j list chains` (read
-  only), `ip route` (read only), `sysctl -w net.ipv4.ip_forward`, `ip link add lxdns type dummy`
+  `nft -c`/`-f` for its own table and `nft delete table inet lanvex`, `nft -j list chains` and
+  `nft -j list chain` (read only), `nft -f` with a script that replaces only the rules marked `lanvex`
+  in a hand-written ruleset's chains ([networks.md](networks.md#a-hand-written-nftables-ruleset)),
+  `ip route` (read only), `sysctl -w net.ipv4.ip_forward`, `ip link add lxdns type dummy`
   and the DNS filter's address on it, and `systemctl` for dnsmasq, `lanvex-firewall.service` and the
   DNS filters `lanvex-dns@<network>.service`. When taking over from Netzverwaltung, also `systemctl`
   for `netzverwaltung.service` and `dnsmasq-filter.service` (stop, disable, and back on rollback),
