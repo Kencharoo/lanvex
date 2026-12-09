@@ -300,7 +300,7 @@ Trunk zum Switch, eine Adresse darin, DHCP für die Geräte und Regeln, was sie 
 | Thema | Kurz |
 |---|---|
 | **DHCP** | dnsmasq, oder Kea, wo es schon läuft. Der Bereich ist ein IP-Bereich mit dem Tag `lanvex-dhcp`, mit optionaler Lease-Dauer. Eine feste Adresse ist eine IP-Adresse mit MAC-Adresse. *Make fixed* macht aus einem Lease eine |
-| **Was Geräte erreichen dürfen** | Standardmäßig nur DHCP und DNS auf dem Server. Je Netz: das Internet (maskiert), andere Lanvex-Netze, andere Netze oder einzelne Adressen mit Ports, Dienste auf dem Server. Mit firewalld, ufw oder Lanvex' eigener nftables-Tabelle |
+| **Was Geräte erreichen dürfen** | Standardmäßig nur DHCP und DNS auf dem Server. Je Netz: das Internet (maskiert), andere Lanvex-Netze, andere Netze oder einzelne Adressen mit Ports, Dienste auf dem Server. Mit firewalld, ufw oder Lanvex' eigener nftables-Tabelle; ein selbst geschriebenes nftables-Regelwerk, das Verkehr verwirft, bindet Lanvex' Regeln mit einer Zeile ein ([networks.md](../networks.md#a-hand-written-nftables-ruleset)) |
 | **DNS-Filter** | Sperrlisten nach Namen (*Settings, DNS block lists*), gesperrte Domänen (mit allen Namen darunter) und Ausnahmen, je Netz. Braucht Lanvex' DHCP-Bereich im Netz, mit dnsmasq oder Kea |
 | **Netzverwaltung** | *Import from Netzverwaltung* dokumentiert ihre Netze in Lanvex Core; *Prepare takeover* ersetzt sie in einer Änderung, und ein Rollback stellt sie genau so wieder her, wie sie war |
 
@@ -451,6 +451,7 @@ ein neues Hilfsprogramm mit, installieren Sie es auf jedem Server neu, der Ände
 | Server: *Scheduled reads are paused* | Zwei fehlgeschlagene Anmeldungen in Folge, oder der Server lehnt Lanvex' Adresse vorerst ab. Ursache beheben, einmal von Hand lesen |
 | Hilfsprogramm: *Not allowed through sudo*, *Python 3 missing*, *Outdated version* | Die Installationsbefehle von der Serverseite erneut ausführen; `python3` installieren |
 | Änderung *Rolled back*, „Gateway … answers" fehlgeschlagen | Für das Gateway hat auf dieser Verbindung nichts geantwortet: Tippfehler, falsches Netz, oder das Gateway ist aus |
+| Netz-Vorschau: „nftables on this server drops incoming traffic …" | Das eigene Regelwerk des Servers verwirft, was keine Regel erlaubt. Die `include`-Zeile, die die Vorschau nennt, in diese Kette eintragen, das Regelwerk neu laden, die Änderung erneut vorbereiten |
 | Änderung *Needs attention* | Lanvex konnte nicht herausfinden, was geschah. `/var/lib/lanvex/changes/` auf dem Server prüfen, dann *Check again* |
 | „The directory did not answer" | Verzeichnis nicht erreichbar, Dienstkonto abgelehnt oder Zertifikatsproblem; *Settings, Sign-in, Test directory* und das Log nennen den Grund |
 | „Stored credentials could not be decrypted" | `LANVEX_SECRET_KEY` wurde geändert. Den alten Schlüssel in `LANVEX_SECRET_KEY_FALLBACKS` eintragen |

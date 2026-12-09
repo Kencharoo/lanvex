@@ -289,7 +289,7 @@ the switch, an address in each, DHCP for the devices, and rules for what they ma
 | Topic | In short |
 |---|---|
 | **DHCP** | dnsmasq, or Kea where it already runs. The pool is an IP range tagged `lanvex-dhcp`, with an optional lease time. A fixed address is an IP address with a MAC address. *Make fixed* turns a lease into one |
-| **What devices may reach** | Closed by default except DHCP and DNS on the server. Per network: the Internet (masqueraded), other Lanvex networks, other networks or single addresses with ports, services on the server. On firewalld, ufw, or Lanvex's own nftables table |
+| **What devices may reach** | Closed by default except DHCP and DNS on the server. Per network: the Internet (masqueraded), other Lanvex networks, other networks or single addresses with ports, services on the server. On firewalld, ufw, or Lanvex's own nftables table; a hand-written nftables ruleset that drops traffic includes Lanvex's rules with one line ([networks.md](../networks.md#a-hand-written-nftables-ruleset)) |
 | **DNS filter** | Block lists by name (*Settings, DNS block lists*), blocked domains (with every name below them) and exceptions, per network. Needs Lanvex's DHCP pool on the network, with dnsmasq or Kea |
 | **Netzverwaltung** | *Import from Netzverwaltung* documents its networks in Lanvex Core; *Prepare takeover* replaces it in one change, and a rollback brings it back exactly as it was |
 
@@ -434,6 +434,7 @@ change helper, reinstall it on each server that takes changes ([chapter 6](#turn
 | Server: *Scheduled reads are paused* | Two failed sign-ins in a row, or the server refused Lanvex's address for now. Fix the cause, read once by hand |
 | Helper: *Not allowed through sudo*, *Python 3 missing*, *Outdated version* | Run the install commands from the server page again; install `python3` |
 | Change *Rolled back*, "Gateway … answers" failed | Nothing answered for the gateway on that link: a typo, the wrong network, or the gateway is down |
+| Network preview: "nftables on this server drops incoming traffic …" | The server's own ruleset drops what no rule allows. Add the `include` line the preview names to that chain, reload the ruleset, prepare the change again |
 | Change *Needs attention* | Lanvex could not find out what happened. Check `/var/lib/lanvex/changes/` on the server, then *Check again* |
 | "The directory did not answer" | Unreachable directory, refused service account or certificate problem; *Settings, Sign-in, Test directory* and the log say which |
 | "Stored credentials could not be decrypted" | `LANVEX_SECRET_KEY` changed. Put the old key in `LANVEX_SECRET_KEY_FALLBACKS` |

@@ -56,6 +56,8 @@ Changing an interface's own addresses (*Change IP settings*) works on all three
   `lx-*` (one per network, allowing DHCP and DNS on the server) where firewalld runs, and
   `/etc/lanvex/networks.json`, the list of the VLAN interfaces it manages there (readable without
   root, so Lanvex's reads can tell its interfaces from others).
+- With a hand-written **nftables** ruleset that includes them, `/etc/lanvex/nftables-input.nft` and
+  `/etc/lanvex/nftables-forward.nft` ([below](#a-hand-written-nftables-ruleset)).
 - With **ufw** active, three rules per network that serves DHCP (DHCP, and DNS over UDP and TCP, in on
   that interface), marked with the comment `lanvex:<interface>`. Lanvex removes exactly those rules
   with the network; a rollback restores ufw's rule files.
@@ -141,7 +143,8 @@ back and reloads Kea again.
 - A firewall Lanvex can use: firewalld, ufw, or the `nft` command (package nftables) for its own
   table. Without any of them Lanvex still creates networks, but cannot limit what their devices reach
   and refuses access rules that forward traffic. A hand-written nftables ruleset that drops incoming
-  or forwarded traffic is pointed out in the preview: Lanvex's table cannot override it.
+  or forwarded traffic needs one line in it, once ([below](#a-hand-written-nftables-ruleset)); the
+  preview says which.
 
 ## What devices may reach
 
@@ -170,10 +173,46 @@ On the server, by the firewall it runs:
 | firewalld | The network's zone `lx-…` lists the ports; a policy `lxf-<network>-<code>` from that zone to each zone the network may reach, with masquerade towards zones that are not Lanvex's. The configuration is checked (`firewall-cmd --check-config`) before firewalld reloads it |
 | ufw (active) | Rules marked `lanvex:<interface>`: `ufw allow in on …` for the server, `ufw route …` for forwarding, in the order ufw needs (it takes the first match). Masquerading in Lanvex's own nftables table, since ufw has no command for it |
 | Neither | Lanvex's own nftables table `inet lanvex` (`/etc/lanvex/firewall.nft`, loaded at boot by `lanvex-firewall.service`): input and forwarding for Lanvex's networks only, masquerading. Other traffic is not touched |
+| Neither, with a hand-written nftables ruleset | The same table; in the ruleset's own chains, through the files they include, the rules that leave Lanvex's networks to it (below) |
 
 IP forwarding is switched on in `/etc/sysctl.d/60-lanvex.conf` while a network may reach beyond the
 server, and goes back to how it was once none does. On ufw, ufw's own defaults also let ping (ICMP
 echo) through between networks; Lanvex does not change ufw's files.
+
+### A hand-written nftables ruleset
+
+nftables drops a packet that any chain drops, whichever table it is in: where the server's own ruleset
+(`/etc/nftables.conf`, for example) drops what no rule allows (`policy drop`), DHCP and DNS on Lanvex's
+networks stop there, whatever Lanvex's table allows. Add one line to each such chain, once, where
+its rules should go:
+
+```
+table inet filter {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    include "/etc/lanvex/nftables-input*.nft"
+    ...
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    include "/etc/lanvex/nftables-forward*.nft"
+    ...
+  }
+}
+```
+
+The pattern (`*`) lets the ruleset load before Lanvex has written the file. From the next change on,
+Lanvex keeps there the rules that accept its networks' interfaces (`iifname { "vlan50", … }`, in
+`forward` also `oifname`, marked `comment "lanvex"`); its own table then decides what they may
+reach. Lanvex looks for the line in `/etc/nftables.conf`, `/etc/sysconfig/nftables.conf`,
+`/etc/nftables/*.nft` and `/etc/nftables.d/*`; without it, the preview names the chain and the line
+to add. Lanvex never edits the ruleset itself.
+
+Applying a change replaces the rules marked `lanvex` in the running chains with those of the files, in
+one `nft` transaction, where the old ones were (first in the chain if there were none yet; at boot,
+the ruleset puts them where the line is). The check *Lanvex's networks in this server's nftables
+ruleset* compares the chains with the files; a rollback restores the files and the chains with them.
 
 ## DNS filter
 

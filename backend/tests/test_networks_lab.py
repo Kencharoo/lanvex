@@ -16,6 +16,7 @@ confirm, roll back, and the server's own rollback timer. They change only lab co
 
 import json
 import os
+import shlex
 import subprocess
 import time
 import uuid
@@ -130,7 +131,10 @@ def reset(host: str) -> None:
         "rm -f /etc/lanvex/firewall.nft /etc/systemd/system/lanvex-firewall.service /etc/sysctl.d/60-lanvex.conf "
         "/etc/firewalld/policies/lxf-*; systemctl daemon-reload; "
         "if command -v firewall-cmd >/dev/null; then firewall-cmd --reload >/dev/null; fi; "
-        "ip route del 198.51.100.10/32 2>/dev/null; true",
+        "ip route del 198.51.100.10/32 2>/dev/null; "
+        # A hand-written ruleset as the nftables test writes it, and Lanvex's files for it.
+        "nft delete table inet filter 2>/dev/null; rm -f /etc/lanvex/nftables-input.nft /etc/lanvex/nftables-forward.nft; "
+        "if [ -f /etc/nftables.conf.lab ]; then mv /etc/nftables.conf.lab /etc/nftables.conf; fi; true",
     )
     sh(CLIENT, "nmcli connection delete client50 >/dev/null 2>&1; ip link del eth0.50 2>/dev/null; true")
     sh(OTHER, "ip addr del 198.51.100.10/32 dev eth0 2>/dev/null; ip link del eth0.60 2>/dev/null; true")
@@ -347,6 +351,86 @@ def test_another_tools_vlan_and_dhcp_are_never_changed(host: str) -> None:
     sh(host, "printf 'interface=vlan50\\n' > /etc/dnsmasq.d/nv-vlans.conf")
     refused = call(host, "plan", networks([pool()]), check=False)
     assert refused["error"]["code"] == "conflict" and "nv-vlans.conf" in refused["error"]["message"]
+
+
+# As an administrator writes one: nothing comes in or is forwarded but what a rule allows. eth0 is the
+# lab's management network; VLAN 50 comes in on vlan50.
+HAND_RULESET = """table inet filter {{
+  chain input {{
+    type filter hook input priority filter; policy drop;
+    ct state established,related accept
+    iifname {{ "lo", "eth0" }} accept
+{include_input}  }}
+  chain forward {{
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+{include_forward}  }}
+}}
+"""
+INCLUDES = {
+    "include_input": '    include "/etc/lanvex/nftables-input*.nft"\n',
+    "include_forward": '    include "/etc/lanvex/nftables-forward*.nft"\n',
+}
+
+
+def hand_ruleset(host: str, include: bool) -> None:
+    text = HAND_RULESET.format(**(INCLUDES if include else dict.fromkeys(INCLUDES, "")))
+    sh(
+        host,
+        "[ -f /etc/nftables.conf.lab ] || cp /etc/nftables.conf /etc/nftables.conf.lab; "
+        f"printf '%s' {shlex.quote(text)} > /etc/nftables.conf; "
+        "nft delete table inet filter 2>/dev/null; nft -f /etc/nftables.conf",
+    )
+
+
+def lanvex_rules(host: str, chain: str) -> list[str]:
+    listed = sh(host, f"nft list chain inet filter {chain}")
+    return [line.strip() for line in listed.splitlines() if 'comment "lanvex"' in line]
+
+
+def test_a_hand_written_nftables_ruleset_keeps_lanvexs_networks(host: str) -> None:
+    if host != "lab-debian":
+        pytest.skip("a hand-written nftables ruleset is tested on Debian (lab-debian)")
+    request = networks([pool(reservations=[{"mac": client_mac(), "ip": "192.168.50.22"}])])
+
+    # Without the include, the preview says what to add; Lanvex does not edit the administrator's ruleset.
+    hand_ruleset(host, include=False)
+    plan = call(host, "plan", request)
+    assert any('include "/etc/lanvex/nftables-input*.nft"' in w for w in plan["warnings"]), plan["warnings"]
+    assert not any("nftables-forward" in w for w in plan["warnings"])  # nothing is forwarded
+    assert not [f for f in plan["files"] if f["path"].startswith("/etc/lanvex/nftables-")]
+
+    # With it, Lanvex keeps its networks' rules in the files the ruleset includes.
+    hand_ruleset(host, include=True)
+    plan = call(host, "plan", request)
+    by_path = {f["path"]: f for f in plan["files"]}
+    assert by_path["/etc/lanvex/nftables-input.nft"]["action"] == "create"
+    assert (
+        'iifname { "vlan50" } accept comment "lanvex"' in by_path["/etc/lanvex/nftables-input.nft"]["after"]
+    )
+    assert "nft -f - (inet filter input: the rules of /etc/lanvex/nftables-input.nft)" in plan["commands"]
+    assert not any("include" in w for w in plan["warnings"])
+    cid, _ = apply(host, request)
+    result = call(host, "verify", {"id": cid})
+    assert result["passed"] and "nft_hand" in {c["id"] for c in result["checks"]}, result["checks"]
+    assert lanvex_rules(host, "input") == ['iifname "vlan50" accept comment "lanvex"']
+    assert lanvex_rules(host, "forward") == [
+        'iifname "vlan50" accept comment "lanvex"',
+        'oifname "vlan50" accept comment "lanvex"',
+    ]
+    client_gets("192.168.50.22", host)  # through the ruleset's policy drop
+    call(host, "confirm", {"id": cid})
+    # At boot the ruleset loads them where the include stands.
+    sh(host, "nft delete table inet filter; nft -f /etc/nftables.conf")
+    assert lanvex_rules(host, "input") == ['iifname "vlan50" accept comment "lanvex"']
+
+    # Removing the network takes its rules out; a rollback brings them back.
+    cid, _ = apply(host, networks([], vlans=[]))
+    assert lanvex_rules(host, "input") == [] and lanvex_rules(host, "forward") == []
+    assert "accept" not in sh(host, "grep -v '^#' /etc/lanvex/nftables-input.nft || true")
+    sh(host, "nft -c -f /etc/nftables.conf")  # still loads at boot
+    assert call(host, "rollback", {"id": cid})["state"] == "rolled_back"
+    assert lanvex_rules(host, "input") == ['iifname "vlan50" accept comment "lanvex"']
 
 
 def test_ufw_lets_dhcp_through_and_takes_lanvexs_rules_back(host: str) -> None:

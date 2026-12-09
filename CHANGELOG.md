@@ -38,6 +38,13 @@
 - **DNS filters next to Kea**: Kea hands out the filter's address, and the filter passes on what it does
   not block to the DNS server on the server's address. Needs helper 8.
 - A network with a DNS filter no longer shows its DHCP pool as differing from the server.
+- **Lanvex's networks in a hand-written nftables ruleset**: where the server's own ruleset drops what
+  no rule allows, one `include "/etc/lanvex/nftables-input*.nft"` line in its input chain (and the
+  same for `forward`) lets Lanvex keep its networks' rules there, so DHCP and DNS get through; its own
+  table still decides what they reach. The running chains are updated in one transaction with each
+  change, checked afterwards and restored by a rollback. Without the line, the preview names the
+  chain and the line to add ([docs/networks.md](docs/networks.md#a-hand-written-nftables-ruleset)).
+  Needs helper 8.
 - **IPv6 DNS servers** in server changes, next to IPv4 ones: the change's DNS servers are the
   interface's whole list now (before, IPv6 servers already there were kept). On NetworkManager they go
   into the profile's IPv6 settings, so the interface needs IPv6 on. The check after the change reads

@@ -88,7 +88,7 @@ documentation still says everything. On the server, by whatever firewall runs th
 |---|---|
 | firewalld (Fedora, RHEL, also elsewhere) | The network's zone lists the services; policies `lx…` from its zone to each zone it may reach, with masquerade towards the uplink |
 | ufw (Ubuntu) | Rules marked `lanvex:<interface>`, also `ufw route` rules for forwarding; masquerading in Lanvex's own nftables table, since ufw has no command for it |
-| None, or hand-written nftables (Debian) | Lanvex's own table `inet lanvex`: input and forwarding for its networks only, and masquerading; loaded at boot by its own unit. A hand-written ruleset that drops forwarded traffic is pointed out |
+| None, or hand-written nftables (Debian) | Lanvex's own table `inet lanvex`: input and forwarding for its networks only, and masquerading; loaded at boot by its own unit. A hand-written ruleset that drops traffic includes Lanvex's rules for its networks with one line (since 1.4) |
 
 IP forwarding is switched on in Lanvex's own sysctl file. A network that carries Lanvex's connection
 keeps SSH to the server. **Done when** the lab shows, on Fedora, Ubuntu and Debian, a real client on a

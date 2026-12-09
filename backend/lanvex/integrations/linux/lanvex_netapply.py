@@ -68,6 +68,15 @@ POLICY_DIR = "/etc/firewalld/policies"
 POLICY_PREFIX = "lxf-"  # firewalld policies Lanvex owns: lxf-<interface>-<zone hash>, 17 characters at most
 # Without firewalld: Lanvex's own nftables table, loaded at boot by its own unit.
 NFT_FILE = "/etc/lanvex/firewall.nft"
+# Rules for a hand-written nftables ruleset, which includes them once (in its input and forward chains).
+NFT_HAND = {"input": "/etc/lanvex/nftables-input.nft", "forward": "/etc/lanvex/nftables-forward.nft"}
+NFT_CONFIGS = (
+    "/etc/nftables.conf",
+    "/etc/sysconfig/nftables.conf",
+    "/etc/nftables/*.nft",
+    "/etc/nftables.d/*",
+)
+NFT_HAND_MARK = "lanvex"
 NFT_TABLE = ("inet", "lanvex")
 NFT_UNIT_NAME = "lanvex-firewall.service"
 NFT_UNIT = "/etc/systemd/system/" + NFT_UNIT_NAME
@@ -3140,20 +3149,133 @@ def ufw_state() -> dict | None:
     return {"active": status.stdout.splitlines()[:1] == ["Status: active"], "ours": ours}
 
 
-def nft_drops_input() -> str | None:
-    """A table whose input chain drops what no rule allows (a hand-written nftables firewall)."""
+def nft_hand_chains() -> list:
+    """Input and forward chains of another table that drop what no rule allows (a hand-written
+    nftables firewall): [{"family", "table", "chain", "hook"}]. Lanvex's own table cannot override them."""
     if not which("nft"):
-        return None
+        return []
     r = run(["nft", "-j", "list", "chains"], timeout=15)
     try:
         items = json.loads(r.stdout or "{}").get("nftables") or []
     except ValueError:
-        return None
+        return []
+    out = []
     for item in items:
-        chain = item.get("chain") if isinstance(item, dict) else None
-        if isinstance(chain, dict) and chain.get("hook") == "input" and chain.get("policy") == "drop":
-            return "%s %s" % (chain.get("family"), chain.get("table"))
-    return None
+        c = item.get("chain") if isinstance(item, dict) else None
+        if (
+            isinstance(c, dict)
+            and c.get("family") in ("ip", "ip6", "inet")  # what Lanvex's table sees, not bridge or arp
+            and c.get("hook") in NFT_HAND
+            and c.get("policy") == "drop"
+            and (c.get("family"), c.get("table")) != NFT_TABLE
+        ):
+            out.append({"family": c["family"], "table": c["table"], "chain": c["name"], "hook": c["hook"]})
+    return out
+
+
+def nft_hand_included() -> dict:
+    """hook -> whether the server's nftables configuration includes Lanvex's file for it."""
+    texts = []
+    for pattern in NFT_CONFIGS:
+        for path in sorted(glob.glob(pattern)):
+            try:
+                texts.append(read_text(path))
+            except OSError:
+                continue
+    # The include may name the file or a pattern for it: include "/etc/lanvex/nftables-input*.nft".
+    return {hook: any(path[: -len(".nft")] in t for t in texts) for hook, path in NFT_HAND.items()}
+
+
+def render_nft_hand(hook: str, ifaces: list) -> str:
+    """The rules a hand-written ruleset's chain includes: Lanvex's networks are left to Lanvex's table,
+    whose rules decide what they may reach."""
+    lines = [
+        "# " + MANAGED,
+        "# Included by the input or forward chain of this server's own nftables ruleset.",
+    ]
+    if ifaces:
+        names = "{ %s }" % ", ".join('"%s"' % i for i in ifaces)
+        lines.append('iifname %s accept comment "%s"' % (names, NFT_HAND_MARK))
+        if hook == "forward":
+            lines.append('oifname %s accept comment "%s"' % (names, NFT_HAND_MARK))
+    return "\n".join(lines) + "\n"
+
+
+def nft_hand_sync(chains: list) -> None:
+    """Make the running chains hold the rules of Lanvex's files, in one transaction: the ruleset loads
+    the files at boot; this brings a change into effect now."""
+    nft = which("nft") or "nft"
+    script = []
+    for c in chains:
+        where = "%s %s %s" % (c["family"], c["table"], c["chain"])
+        r = run([nft, "-j", "-a", "list", "chain", c["family"], c["table"], c["chain"]], timeout=15)
+        try:
+            items = json.loads(r.stdout or "{}").get("nftables") or [] if r.returncode == 0 else []
+        except ValueError:
+            items = []
+        handles = [
+            i["rule"]["handle"]
+            for i in items
+            if isinstance(i, dict)
+            and isinstance(i.get("rule"), dict)
+            and i["rule"].get("comment") == NFT_HAND_MARK
+        ]
+        path = NFT_HAND[c["hook"]]
+        rules = (
+            [x for x in read_text(path).splitlines() if x.strip() and not x.lstrip().startswith("#")]
+            if os.path.exists(path)
+            else []
+        )
+        if handles:
+            # Where the include put them at boot: before the first of the old ones, which then go.
+            script += ["insert rule %s position %s %s" % (where, handles[0], x) for x in rules]
+        else:
+            script += ["insert rule %s %s" % (where, x) for x in reversed(rules)]  # first in the chain
+        script += ["delete rule %s handle %s" % (where, h) for h in handles]
+    if not script:
+        return
+    fd, tmp = tempfile.mkstemp(prefix="lanvex-nft-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write("\n".join(script) + "\n")
+        r = run([nft, "-f", tmp], timeout=60)
+        if r.returncode != 0:
+            raise Refused(
+                "apply_failed", "nft refused Lanvex's rules: %s" % (r.stderr or r.stdout).strip()[:500]
+            )
+    finally:
+        os.unlink(tmp)
+
+
+def nft_hand_check(chains: list) -> dict:
+    """The check after applying: each chain holds what Lanvex's file says."""
+    nft = which("nft") or "nft"
+    missing = []
+    for c in chains:
+        path = NFT_HAND[c["hook"]]
+        want = (
+            len([x for x in read_text(path).splitlines() if x.strip() and not x.lstrip().startswith("#")])
+            if os.path.exists(path)
+            else 0
+        )
+        r = run([nft, "-j", "list", "chain", c["family"], c["table"], c["chain"]], timeout=15)
+        try:
+            items = json.loads(r.stdout or "{}").get("nftables") or [] if r.returncode == 0 else []
+        except ValueError:
+            items = []
+        have = sum(
+            1 for i in items if isinstance(i.get("rule"), dict) and i["rule"].get("comment") == NFT_HAND_MARK
+        )
+        if have != want:
+            missing.append("%s %s %s (%d of %d)" % (c["family"], c["table"], c["chain"], have, want))
+    return {
+        "id": "nft_hand",
+        "label": "Lanvex's networks in this server's nftables ruleset",
+        "ok": not missing,
+        "detail": ("Not as Lanvex's files say: %s." % ", ".join(missing))
+        if missing
+        else "In %s." % ", ".join("%s %s %s" % (c["family"], c["table"], c["chain"]) for c in chains),
+    }
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -4142,28 +4264,48 @@ def networks_plan(change: dict) -> dict:
                 ufw_add += ufw_wanted.get(name, [])
 
     nat = nat_pairs(rules, pairs, uplink, sorted(wanted))
+    hand_nft = []  # chains of a hand-written ruleset that include Lanvex's files
     nft_text = None
-    if fw == "nftables" and wanted:
-        if which("nft"):
-            nft_text = render_nft(rules, pairs, uplink, served, sorted(wanted), filtering=True)
-        elif forwarding:
-            raise Refused(
-                "missing_tool",
-                "Without firewalld or ufw, Lanvex keeps its networks' rules in its own nftables table, and nft is "
-                "not installed. Install the package nftables, then prepare the change again.",
-            )
-        else:
-            warnings.append(
-                "This server has no firewall Lanvex can use (firewalld, ufw, or nftables): devices on Lanvex "
-                "networks reach every service on it. Install nftables so Lanvex can limit that."
-            )
-        hand = nft_drops_input()
-        if hand and served:
-            warnings.append(
-                "nftables on this server drops incoming traffic no rule allows (table %s). Lanvex's own table "
-                "cannot override that: allow DHCP (UDP 67) and DNS (port 53) on Lanvex's networks there too."
-                % hand
-            )
+    if fw == "nftables":
+        if wanted:
+            if which("nft"):
+                nft_text = render_nft(rules, pairs, uplink, served, sorted(wanted), filtering=True)
+            elif forwarding:
+                raise Refused(
+                    "missing_tool",
+                    "Without firewalld or ufw, Lanvex keeps its networks' rules in its own nftables table, and nft is "
+                    "not installed. Install the package nftables, then prepare the change again.",
+                )
+            else:
+                warnings.append(
+                    "This server has no firewall Lanvex can use (firewalld, ufw, or nftables): devices on Lanvex "
+                    "networks reach every service on it. Install nftables so Lanvex can limit that."
+                )
+        hand = nft_hand_chains()
+        included = nft_hand_included() if hand else {}
+        for c in hand:
+            if included.get(c["hook"]):
+                hand_nft.append(c)
+            elif wanted and (c["hook"] == "input" or forwarding):
+                warnings.append(
+                    "nftables on this server drops %s traffic no rule allows (chain %s in table %s %s). Lanvex's "
+                    'own table cannot override that. Add the line include "%s*.nft" to that chain in its '
+                    "ruleset, once; Lanvex then keeps its networks' rules there."
+                    % (
+                        "incoming" if c["hook"] == "input" else "forwarded",
+                        c["chain"],
+                        c["family"],
+                        c["table"],
+                        NFT_HAND[c["hook"]][: -len(".nft")],
+                    )
+                )
+        for hook, path in NFT_HAND.items():
+            if any(c["hook"] == hook for c in hand_nft) or os.path.exists(path):
+                add(
+                    path,
+                    "Lanvex's networks in this server's nftables ruleset (%s)" % hook,
+                    render_nft_hand(hook, sorted(wanted)),
+                )
     elif fw == "ufw" and nat:
         if not which("nft"):
             raise Refused(
@@ -4249,6 +4391,11 @@ def networks_plan(change: dict) -> dict:
         commands += ["nft -f " + NFT_FILE, "systemctl enable " + NFT_UNIT_NAME]
     elif nft_changed:
         commands += ["nft delete table %s %s" % NFT_TABLE, "systemctl disable " + NFT_UNIT_NAME]
+    # Lanvex's rules in a hand-written ruleset's chains: replaced by those of its file, in one transaction.
+    commands += [
+        "nft -f - (%s %s %s: the rules of %s)" % (c["family"], c["table"], c["chain"], NFT_HAND[c["hook"]])
+        for c in hand_nft
+    ]
     if set_forward is not None:
         commands.append("sysctl -w net.ipv4.ip_forward=" + set_forward)
     if dnsmasq is not None and dnsmasq["wanted"] and not dnsmasq["enabled"]:
@@ -4321,6 +4468,7 @@ def networks_plan(change: dict) -> dict:
             "nft": ("load" if nft_text else "delete") if nft_changed else None,
             "nft_expected": bool(nft_text),
             "nft_before": nft_before,
+            "hand_nft": hand_nft,
             "unit_changed": unit_changed,
             "unit_enabled_before": service_state(NFT_UNIT_NAME)["enabled"] if unit_changed else None,
             "dns": {
@@ -4435,6 +4583,8 @@ def networks_apply(plan: dict) -> None:
     elif n.get("nft") == "delete":
         run([which("nft") or "nft", "delete", "table"] + list(NFT_TABLE), timeout=60)
         run(["systemctl", "disable", NFT_UNIT_NAME], timeout=30)
+    if n.get("hand_nft"):
+        nft_hand_sync(n["hand_nft"])  # after Lanvex's table, which then decides for its networks
     if n.get("set_forward") is not None:
         # Last, once the rules for what may be forwarded are in place.
         run(["sysctl", "-w", "net.ipv4.ip_forward=" + n["set_forward"]], timeout=15, check=True)
@@ -4491,6 +4641,11 @@ def networks_restore(state: dict) -> None:
             run([which("nft") or "nft", "-f", NFT_FILE], timeout=60)
         else:
             run([which("nft") or "nft", "delete", "table"] + list(NFT_TABLE), timeout=60)
+    if n.get("hand_nft"):
+        try:
+            nft_hand_sync(n["hand_nft"])  # the restored files
+        except Refused:
+            pass
     if backend == "networkmanager" and any(p.startswith(NM_KEYFILE_DIR) for p in paths):
         run(["nmcli", "connection", "reload"], timeout=30)
         for uuid_ in n.get("active_before") or []:
@@ -4548,7 +4703,7 @@ def link_info(name: str) -> dict | None:
 
 def networks_verify(st: dict) -> list:
     change, n = st["change"], st["networks"]
-    checks = []
+    checks = [nft_hand_check(n["hand_nft"])] if n.get("hand_nft") else []
     for v in change["vlans"]:
         name = v["name"]
 

@@ -924,6 +924,120 @@ def test_lanvex_nftables_table():
     assert "hook input" not in nat_only and "hook forward" not in nat_only and "masquerade" in nat_only
 
 
+def _nft_json(*items):
+    return json.dumps({"nftables": [{"metainfo": {"version": "1.0.9"}}, *items]})
+
+
+def _chain(family, table, name, hook=None, policy=None):
+    c = {"family": family, "table": table, "name": name, "handle": 1}
+    if hook:
+        c |= {"type": "filter", "hook": hook, "prio": 0, "policy": policy}
+    return {"chain": c}
+
+
+def _rule(handle, comment=None):
+    r = {"family": "inet", "table": "filter", "chain": "input", "handle": handle, "expr": []}
+    return {"rule": r | ({"comment": comment} if comment else {})}
+
+
+def test_a_hand_written_nftables_ruleset(monkeypatch, tmp_path):
+    chains = _nft_json(
+        _chain("inet", "filter", "input", "input", "drop"),
+        _chain("inet", "filter", "forward", "forward", "accept"),  # lets everything through: nothing to do
+        _chain("ip", "fw", "fwd", "forward", "drop"),
+        _chain("inet", "filter", "tcp_in"),  # a regular chain
+        _chain("inet", "lanvex", "input", "input", "drop"),  # Lanvex's own table
+        _chain("inet", "filter", "output", "output", "drop"),
+        _chain("bridge", "br", "input", "input", "drop"),
+    )
+    monkeypatch.setattr(h, "which", lambda name: "/usr/sbin/" + name)
+    monkeypatch.setattr(h, "run", lambda argv, **kw: _Done(0, chains))
+    assert h.nft_hand_chains() == [
+        {"family": "inet", "table": "filter", "chain": "input", "hook": "input"},
+        {"family": "ip", "table": "fw", "chain": "fwd", "hook": "forward"},
+    ]
+
+    # Whether the ruleset includes Lanvex's files, by name or by a pattern for them.
+    (tmp_path / "nftables.conf").write_text(
+        'table inet filter {\n  chain input {\n    include "/etc/lanvex/nftables-input*.nft"\n  }\n}\n'
+    )
+    monkeypatch.setattr(h, "NFT_CONFIGS", (str(tmp_path / "nftables.conf"), str(tmp_path / "d" / "*.nft")))
+    assert h.nft_hand_included() == {"input": True, "forward": False}
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "fw.nft").write_text('include "/etc/lanvex/nftables-forward.nft"\n')
+    assert h.nft_hand_included() == {"input": True, "forward": True}
+
+    assert h.render_nft_hand("input", ["gast", "vlan50"]).splitlines()[2:] == [
+        'iifname { "gast", "vlan50" } accept comment "lanvex"'
+    ]
+    assert h.render_nft_hand("forward", ["vlan50"]).splitlines()[2:] == [
+        'iifname { "vlan50" } accept comment "lanvex"',
+        'oifname { "vlan50" } accept comment "lanvex"',
+    ]
+    assert h.render_nft_hand("input", []).splitlines()[0] == "# " + h.MANAGED  # comments only, still valid
+
+
+def test_lanvex_rules_in_a_hand_written_chain_are_replaced_in_place(monkeypatch, tmp_path):
+    hand = {"input": str(tmp_path / "nftables-input.nft"), "forward": str(tmp_path / "nftables-forward.nft")}
+    monkeypatch.setattr(h, "NFT_HAND", hand)
+    monkeypatch.setattr(h, "which", lambda name: "/usr/sbin/" + name)
+    chain = [{"family": "inet", "table": "filter", "chain": "input", "hook": "input"}]
+    listed = {"rules": [_rule(4), _rule(7, "lanvex"), _rule(9, "lanvex"), _rule(12, "ssh")]}
+    scripts = []
+
+    def run(argv, timeout=60, check=False):
+        if argv[1] == "-f":
+            scripts.append(open(argv[2]).read())  # the file goes once nft has read it
+            return _Done(listed.get("rc", 0))
+        assert argv[1:] in (
+            ["-j", "-a", "list", "chain", "inet", "filter", "input"],
+            ["-j", "list", "chain", "inet", "filter", "input"],
+        )
+        return _Done(0, _nft_json(_chain("inet", "filter", "input", "input", "drop"), *listed["rules"]))
+
+    monkeypatch.setattr(h, "run", run)
+    with open(hand["input"], "w") as f:
+        f.write(
+            h.render_nft_hand("input", ["gast", "vlan50"]) + 'ip saddr 10.0.0.0/8 accept comment "lanvex"\n'
+        )
+    h.nft_hand_sync(chain)
+    # Where the old ones were, in the file's order; then the old ones go. One transaction.
+    assert scripts[-1].splitlines() == [
+        'insert rule inet filter input position 7 iifname { "gast", "vlan50" } accept comment "lanvex"',
+        'insert rule inet filter input position 7 ip saddr 10.0.0.0/8 accept comment "lanvex"',
+        "delete rule inet filter input handle 7",
+        "delete rule inet filter input handle 9",
+    ]
+    assert h.nft_hand_check(chain) == {  # two in the chain, as the file says
+        "id": "nft_hand",
+        "label": "Lanvex's networks in this server's nftables ruleset",
+        "ok": True,
+        "detail": "In inet filter input.",
+    }
+    listed["rules"] = [_rule(4), _rule(12, "ssh")]
+    assert h.nft_hand_check(chain)["detail"] == "Not as Lanvex's files say: inet filter input (0 of 2)."
+
+    # None there yet (the ruleset was not reloaded since the include was added): first in the chain.
+    h.nft_hand_sync(chain)
+    assert scripts[-1].splitlines() == [
+        'insert rule inet filter input ip saddr 10.0.0.0/8 accept comment "lanvex"',
+        'insert rule inet filter input iifname { "gast", "vlan50" } accept comment "lanvex"',
+    ]
+    # The file gone (a rollback of the change that wrote it): only the old rules go.
+    os.unlink(hand["input"])
+    listed["rules"] = [_rule(7, "lanvex")]
+    h.nft_hand_sync(chain)
+    assert scripts[-1] == "delete rule inet filter input handle 7\n"
+    listed["rules"], n = [], len(scripts)
+    h.nft_hand_sync(chain)  # nothing to do
+    assert len(scripts) == n
+    assert h.nft_hand_check(chain)["ok"]
+
+    listed["rules"], listed["rc"] = [_rule(7, "lanvex")], 1
+    with pytest.raises(h.Refused, match="nft refused Lanvex's rules"):
+        h.nft_hand_sync(chain)
+
+
 def test_dns_filter_rules_and_files():
     rule = h.validate_access(
         {
