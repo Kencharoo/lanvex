@@ -547,6 +547,9 @@ async def test_a_bridge_takes_over_the_interface_lanvex_connects_through(lab, ho
     try:
         applied = helper_call(host, "apply", payload | {"id": cid, "rollback_seconds": 120, "expect": expect})
         assert applied["state"] == "applied", applied
+        # The runner's next step, which waits for the bridge (NetworkManager brings it up a moment later).
+        verified = helper_call(host, "verify", {"id": cid})
+        assert verified["passed"], verified["checks"]
         assert ipv4(host, "lxbr1") == [MGMT[host]]
         helper_call(host, "rollback", {"id": cid})
         assert ipv4(host, "eth0") == [MGMT[host]], sh(host, "ip -br address")
