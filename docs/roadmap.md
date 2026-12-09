@@ -1,6 +1,6 @@
 # Roadmap: Lanvex as the router's console
 
-Last updated 2026-11-18.
+Last updated 2026-12-09.
 
 **Goal:** any Linux server Lanvex manages can be the router for its networks: VLANs, DHCP, who may
 reach what, DNS filtering. On the server systems people actually run (Ubuntu Server, Debian, Fedora,
@@ -136,9 +136,19 @@ port's VLANs set as an approved change with preview, read back and undo ([switch
 IPv6 and static routes in server changes, bridges and bonds ([changes.md](changes.md)); Kea as the DHCP
 server where it runs ([networks.md](networks.md#kea-instead-of-dnsmasq)). Each with lab tests in CI.
 
+### 1.4 (not released yet)
+
+Built: sign-in with LDAP, Active Directory and OpenID Connect ([sign-in.md](sign-in.md)); the manual in
+English and German ([manual](manual/en.md)); gateway, DNS and static routes compared with the
+documentation; server changes on Debian and other ifupdown servers; VLANs and port descriptions on
+switches; DNS block lists by name, and DNS filters next to Kea; bridges and bonds that take over a
+member's IP settings; Lanvex's networks in a hand-written nftables ruleset
+([networks.md](networks.md#a-hand-written-nftables-ruleset)). Each with tests in CI
+([status.md](status.md)).
+
 ### Next
 
-- **Sign-in with LDAP, Active Directory or OpenID Connect.**
-- **The manual** (German and English), from the docs as they are now.
+- Saving a switch's configuration after a change; discovery of devices no server or switch sees; a
+  deployment wizard.
 - **On real hardware**: port VLANs on real switches, bridges and bonds on physical servers, Kea outside
   the lab.
